@@ -65,3 +65,15 @@ future pass wants to broaden the disclosed reason itself (as this remediation di
 adding the "raw-Close jump > 3x" worst-case bracket), that broadening must be
 stated explicitly as a change to the SCREEN, not layered in as a silent additional
 gate on top of it.
+
+Once round 2's fix still left 135 candidates under the broadened 3x screen, the
+next question was whether to keep chasing an ever-wider net (2.5x? 2x? every
+extreme-return row regardless of shape?) with a third round of classification.
+**The terminating device for an unbounded classification hunt is a worst-case
+bracket, not another round of classification**: quantify the outer bound of what
+the remaining ambiguity could do to the headline numbers (here: correlation stays
+in a narrow 0.914-0.925 band even in the worst case, but mean spread carries an
+explicit [-0.2835, -0.1918]/month uncertainty band), and accept that bound once
+tightening it further would cost real research effort while changing no
+qualitative conclusion. Chasing full resolution of every last candidate has no
+natural stopping point; a disclosed worst-case bound does.

@@ -936,21 +936,34 @@ def render_full_report(res: dict) -> str:
         )
         lines.append("")
     lines.append(
-        "**Rewritten conclusion, WITH the worst-case caveat above, not instead of it**: the correlation "
-        "recovery is driven by a SMALL, PROVABLE subset of artifacts (the ex-artifact cut excludes well "
-        "under half of the 442 flagged rows, not all of them, and still recovers most of the ex-300% cut's "
-        "correlation gain; the small bracket confirms the 3 genuinely-unresolved rows don't move anything). "
-        "Most of the remaining extreme returns kept in the ex-artifact cut are REAL small-cap economics -- "
-        "amplified by our THIN CELLS (one genuine +400% month moves our sparse SmallLo cell, which might "
-        "hold a few dozen names some months, far more than it moves French's cell of thousands of stocks). "
-        "**But the worst-case bracket check above is material on the mean-spread dimension** (+0.0917, "
-        "closing roughly a third of the remaining gap to the ex-300% reference cut) even though correlation "
-        "barely moves -- meaning the TRUE count of remaining unlogged small splits (as opposed to real "
-        "moves) among the 135 worst-case candidates is not yet known, only bounded. Some of that residual "
-        "noise is tracking error from coverage thinness, as claimed; some of it may still be undetected "
-        "small splits. This report does not resolve which fraction is which -- see the coordinator "
-        "escalation in this project's history for the decision on whether to research the worst-case "
-        "candidate set further."
+        "**Rewritten conclusion, with the worst-case caveat above, not instead of it -- epistemic status "
+        "stated explicitly by claim type:**"
+    )
+    lines.append("")
+    lines.append(
+        "- **Correlation-based conclusions are robust**: across the ex-artifact family of cuts (primary, "
+        "small bracket, and the worst-case bracket), correlation stays in a narrow 0.914-0.925 band, "
+        "INCLUDING the deliberately pessimistic worst-case bracket. The claim that our EW 2x3 "
+        "reconstruction tracks French's published EW analog well once known artifacts are removed does not "
+        "depend on how the remaining ambiguity resolves."
+    )
+    lines.append(
+        "- **Mean-spread-LEVEL conclusions carry an explicit uncertainty band of [-0.2835, -0.1918]/month** "
+        "(primary cut to worst-case bracket), driven by possible undetected small unlogged splits among "
+        "135 bounded candidate rows (single-day raw-Close jump > 3x, never individually confirmed one way "
+        "or the other). This band is quantified, not hand-waved -- and it was deliberately NOT narrowed "
+        "further: the cause is already named and measured (Yahoo unlogged corporate actions) with a "
+        "quantified worst-case impact, and further per-row research would only tighten a band no "
+        "qualitative conclusion in this report depends on, so the coordinator accepted the bounded "
+        "uncertainty rather than commissioning more research."
+    )
+    lines.append(
+        "- Most of the remaining extreme returns kept in the ex-artifact cut are still believed to be REAL "
+        "small-cap economics -- amplified by our THIN CELLS (one genuine +400% month moves our sparse "
+        "SmallLo cell, which might hold a few dozen names some months, far more than it moves French's cell "
+        "of thousands of stocks) -- but the exact split between \"real, thin-cell noise\" and \"still-"
+        "undetected small unlogged split\" within the worst-case band is not resolved by this report and is "
+        "not claimed to be."
     )
     lines.append("")
 
@@ -1071,6 +1084,15 @@ def render_full_report(res: dict) -> str:
         "clean -0.1437/month residual made this analysis possible; the new primary ex-artifact cut has "
         "its own, different residual -- see the sensitivity table above -- and was not separately "
         "decomposed at this level of detail)."
+    )
+    lines.append("")
+    lines.append(
+        "**Epistemic status**: this three-part attribution (dot-com -0.0687 / GFC -0.0330 / thin-universe "
+        "attenuation -0.0440, all below) is IMMUNE to the worst-case-bracket uncertainty described in the "
+        "Sensitivity section above, BY CONSTRUCTION -- it is computed on the ex-300% cut, which excludes "
+        "ALL 442 flagged extreme-return ticker-months regardless of how each one is classified (artifact, "
+        "confirmed real, or still-ambiguous), so it does not depend on the classifier, the overrides, or "
+        "the worst-case bracket at all."
     )
     lines.append("")
     attribution = res.get("attribution")
