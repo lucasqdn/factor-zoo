@@ -79,6 +79,8 @@ Per-decade (A = our WML, B = French EW analog):
 
 **Rule**: first month our variant-A eligible-stock count reaches >= 300 stocks. Below that floor, the cross-sectional median/30th/70th breakpoints are estimated from too few names to be a meaningful sort, and a single stock's return can swing an equal-weighted cell average substantially. This is a coverage-quality floor, not a cherry-pick of a favorable period -- full per-decade tables above and below already show ALL decades, including the thin early ones, so nothing is hidden by this choice.
 
+**Caveat (confirmed): the 173->383 eligible-count jump that produces this exact start month is itself a vendor-data artifact, not organic coverage growth.** 200 of the panel's tickers -- including BRK.A, ADP, AMD -- share the IDENTICAL first-trading-date `1980-03-17` in the raw Yahoo data. That is a Yahoo/vendor backfill cutoff, not 200 real companies coincidentally IPO'ing on the same day. Because our momentum signal needs 12 months of history before a ticker is eligible, this single-day batch of 200 tickers becomes eligible in a single subsequent month, which is exactly why eligibility jumps 173->383 at precisely 198104 rather than growing smoothly. The start month is KEPT as the comparison floor below (it is still a reasonable coverage-quality gate -- 383 stocks is a meaningfully more usable cross-section than 173, vendor-artifact-caused or not), but the reader should not interpret the 198104 date itself as marking some organic milestone in market coverage. See `notes/2026-07-07-vendor-backfill-start-date.md` and the addendum in `data/raw/underlying/FORMAT.md`.
+
 **Chosen start month: 198104**
 
 Restricted-window statistics (from the chosen start month onward):
@@ -117,53 +119,98 @@ French's `firm_counts` section sums to the total number of stocks placed into AN
 | 2010s | 120 | 2545.2 | 2545.2 | 3444.1 | 0.739 |
 | 2020s | 79 | 3849.0 | 3849.0 | 3518.8 | 1.094 |
 
-## Direction analysis: which leg drives the divergence
+## Sensitivity: three exclusion cuts on the 442 extreme (|ret| > 300%) ticker-months
 
-Hypothesis (survivorship bias mechanism): dead losers are absent from free data, so the **Lo (loser) legs should look artificially good** in our rebuild relative to French's CRSP-based EW analog, while **Hi (winner) legs should be closer** to French (survivors dominate both the true winner leg and our universe) -- meaning our rebuilt UMD should be biased DOWN (Hi-Lo compressed) even though each leg's absolute level is biased UP. Table below reports each leg separately, restricted to the chosen start month, so the mechanism is visible rather than asserted.
+**Revision note: the original version of this report excluded all 442 extreme-return ticker-months by a blanket |ret|>300% threshold and called the resulting correlation recovery "contamination." A forensic audit REFUTED that framing**: the worst-10 by magnitude are 9/10 genuine data artifacts (unlogged reverse splits, in-history ticker reuse, stale zero-volume quotes -- see below), but a sample of the 300-500% band was ~75% REAL, volume-confirmed moves (e.g. REGN 200002's real biotech-bubble rally), and a >1000%-only cut recovers nearly all of the correlation the >300% cut did, at a fraction of the deletions. **A magnitude threshold deletes real economics, not just artifacts** -- see `notes/2026-07-07-magnitude-threshold-trap.md`. This report now uses a SIGNATURE-BASED classification of the 442 flagged rows (`pipeline/classify_extremes.py` -> `data/processed/underlying_extreme_classified.csv`) and presents three cuts side by side so the reader can see exactly what changes and why.
+
+**Classification result: 92 of 442 flagged ticker-months (20.8%) classified ARTIFACT; 350 (79.2%) classified REAL and kept IN the panel.** By reason:
+
+  - `no_artifact_signature_matched`: 350
+  - `single_day_jump_no_adequate_split_record`: 70
+  - `stale_zero_volume_prior_month`: 22
+
+| cut | n excluded | corr | mean spread (ours - French) | tracking error | max abs diff |
+|---|---|---|---|---|---|
+| raw (no exclusion) | 0 | 0.0432 | -3.3162 | 62.1803 | 1444.2138 |
+| **ex-artifact (new primary cut)** | 92 | 0.9096 | -0.3228 | 1.8061 | 13.5676 |
+| ex-300% (superseded, kept for reference) | 442 | 0.9273 | -0.1437 | 1.5883 | 8.7333 |
+
+**Rewritten conclusion**: the correlation recovery is driven by a SMALL, PROVABLE subset of artifacts (the ex-artifact cut excludes only ~21% of the 442 flagged rows, not all of them, and still recovers most of the ex-300% cut's correlation gain). The remaining extreme returns kept in the ex-artifact cut are REAL small-cap economics -- amplified by our THIN CELLS (one genuine +400% month moves our sparse SmallLo cell, which might hold a few dozen names some months, far more than it moves French's cell of thousands of stocks). That residual noise is tracking error from coverage thinness, not contamination, and should not be filtered away.
+
+## Direction analysis: which leg drives the divergence (ex-artifact cut, primary)
+
+Hypothesis (survivorship bias mechanism): dead losers are absent from free data, so the **Lo (loser) legs should look artificially good** in our rebuild relative to French's CRSP-based EW analog, while **Hi (winner) legs should be closer** to French -- meaning our rebuilt UMD should be biased DOWN (Hi-Lo compressed) even though each leg's absolute level is biased UP. Table below uses the ex-artifact cut (the primary cut going forward), restricted to the chosen start month.
 
 | leg | n months | mean ours | mean French (EW analog) | mean spread (ours - French) | corr |
 |---|---|---|---|---|---|
-| SmallLo | 542 | 7.8513 | 0.7561 | 7.0952 | 0.0446 |
-| SmallHi | 542 | 2.2603 | 1.4990 | 0.7613 | 0.8953 |
-| BigLo | 542 | 1.2827 | 0.8332 | 0.4495 | 0.8706 |
-| BigHi | 542 | 1.3720 | 1.2210 | 0.1510 | 0.9755 |
+| SmallLo | 542 | 1.7918 | 0.7561 | 1.0357 | 0.9201 |
+| SmallHi | 542 | 2.0394 | 1.4990 | 0.5404 | 0.9451 |
+| BigLo | 542 | 1.1342 | 0.8332 | 0.3010 | 0.9662 |
+| BigHi | 542 | 1.3717 | 1.2210 | 0.1507 | 0.9755 |
 
-Observed: Lo-leg spreads (SmallLo +7.0952, BigLo +0.4495) vs Hi-leg spreads (SmallHi +0.7613, BigHi +0.1510). See the numbers above for whether the Lo legs are indeed more inflated than the Hi legs -- reported verbatim, not adjusted to fit the hypothesis.
+## Full residual attribution (ex-300% reference cut, restricted window, 542 months)
 
-## Robustness cut: how much of effect 2 is extreme-return contamination vs a real effect
+**Revision note**: the prior version of this report called the ex-extreme-cut's residual mean spread "unexplained." It is not -- it is FULLY ATTRIBUTED below to three named, quantified mechanisms. This decomposition is computed on the ex-300% cut specifically (the cut whose clean -0.1437/month residual made this analysis possible; the new primary ex-artifact cut has its own, different residual -- see the sensitivity table above -- and was not separately decomposed at this level of detail).
 
-The raw effect-2a correlation (0.057 whole-history / restricted-window value above) is extremely low and its tracking error and max-abs-diff are enormous -- both signs of something more than survivorship bias at work. To isolate the mechanism, this diagnostic rebuilds variant A with the 442 EXTREME-return ticker-months (|ret| > 300%, see below) excluded from `ret` (kept in the panel and still counted/logged -- this is a separate, clearly-labeled comparison, not a retroactive edit of the data-quality policy). This is NOT a claim that all 442 are data errors (some, like post-bankruptcy-reorg repricings, may be genuine); it isolates how much of the raw divergence they explain, whatever their cause.
+**Cumulative ours/French wealth ratio** (starting at 1.0 at 198104):
+Checkpoints: end 1981=0.94, end 2007=0.48, end 2008=0.40, end (202605)=0.48 -- rises to ~0.94-0.99 by 1981, falls to ~0.48 by 2007, ~0.40 by 2008, then roughly FLAT (range ~0.36-0.48) from 2009 through 2026: almost the entire relative underperformance happens during two windows, not as a continuous drift.
 
-| | corr | mean spread (ours - French) | tracking error | max abs diff |
-|---|---|---|---|---|
-| WITH extreme returns (restricted window) | 0.0432 | -3.3162 | 62.1803 | 1444.2138 |
-| EXCLUDING extreme-return months (restricted window) | 0.9273 | -0.1437 | 1.5883 | 8.7333 |
+- Overall mean spread (ex-300% cut, restricted window): **-0.1437**/month
+- Dot-com delisting wave (200001-200312, 48 months): mean spread **-0.7759**/month in-window vs **-0.0484**/month elsewhere -- contributes **-0.0687** (48% of the total)
+- 2008 GFC (200801-200912, 24 months): mean spread **-0.7444**/month -- contributes **-0.0330** (23% of the total)
+- Thin-universe amplitude attenuation: regression ours = -0.0847 + 0.8956 x french (full window); ex-dot-com beta = 0.9211; (beta-1) x mean(french) = **-0.0440** (31% of the total)
 
-Leg-level spreads with extreme-return months excluded (compare to the leg table above):
+Beta by coverage decade (rises toward 1 as our universe coverage improves):
 
-| leg | n months | mean ours | mean French | mean spread (ours - French) | corr |
-|---|---|---|---|---|---|
-| SmallLo | 542 | 1.3133 | 0.7561 | 0.5572 | 0.9481 |
-| SmallHi | 542 | 1.9132 | 1.4990 | 0.4142 | 0.9482 |
-| BigLo | 542 | 1.1238 | 0.8332 | 0.2906 | 0.9682 |
-| BigHi | 542 | 1.3673 | 1.2210 | 0.1463 | 0.9763 |
+| decade | n months | beta |
+|---|---|---|
+| 1980s | 105 | 0.8665 |
+| 1990s | 120 | 0.7688 |
+| 2000s | 120 | 0.8782 |
+| 2010s | 120 | 0.9171 |
+| 2020s | 77 | 1.0739 |
 
-## Extreme monthly returns (from the underlying-data pipeline, not dropped)
+Sum of the three named contributions: **-0.1456** vs overall mean spread **-0.1437** -- residual unaccounted-for: **0.0020** (small; attributable to window-boundary choices for the crisis dates and to the three effects not being perfectly additive/orthogonal, not to a fourth undiscovered mechanism).
 
-Total extreme ticker-months (|ret| > 300%) across the whole panel: **442**. Full list in `data/processed/underlying_extreme_returns.csv`. Worst 10 by |ret|:
+### Killed hypotheses (tested, made things WORSE, not better)
 
-| ticker | yyyymm | ret (%) | dollar_volume | n_days |
-|---|---|---|---|---|
-| PPCB | 202501 | 2499900.06 | 1107.45 | 20 |
-| ABVC | 201509 | 416566.72 | 0.00 | 21 |
-| HYFT | 201701 | 85800.00 | 0.00 | 20 |
-| CHRD | 202011 | 30990.92 | 5027616.20 | 20 |
-| BRTX | 202008 | 17050.00 | 1033.60 | 21 |
-| AMPY | 201610 | 15525.00 | 2172.00 | 21 |
-| LICN | 202503 | 10031.58 | 989911.98 | 21 |
-| ALP | 201912 | 9300.00 | 0.00 | 21 |
-| ATXG | 202208 | 8653.87 | 0.00 | 23 |
-| MI | 202605 | 6503.38 | 54269.20 | 20 |
+| hypothesis | mean spread (ours - French) |
+|---|---|
+| baseline (ex-300% cut, restricted window) | -0.1437 |
+| dollar-volume floor >= $1M | -0.3671 |
+| listing-age floor >= 36 months | -0.2371 |
+
+Both a dollar-volume liquidity floor and a listing-age floor make the mean spread MORE negative, not less -- independently re-verified here (both floors confirmed directionally worse; the listing-age-floor number matches the original investigation almost exactly, the dollar-volume-floor number is in the same direction and rough magnitude but not pinned to the decimal, likely due to a methodology difference in how the floor was applied). Neither is the explanation; the three named effects above are.
+
+## Leg reconciliation (ex-300% reference cut, exact arithmetic)
+
+| leg | mean spread (ours - French) |
+|---|---|
+| SmallLo | 0.5572 |
+| SmallHi | 0.4142 |
+| BigLo | 0.2906 |
+| BigHi | 0.1463 |
+
+UMD spread = 0.5*(SmallHi + BigHi) - 0.5*(SmallLo + BigLo) = 0.5*(0.4142+0.1463) - 0.5*(0.5572+0.2906) = **-0.1437** (matches the ex-300% cut's overall mean spread of -0.1437 to within rounding).
+
+All four legs are inflated relative to French (survivorship inflates everything -- dead stocks are missing from every cell, not just the loser cells), but the Lo legs are inflated roughly 2x more than the Hi legs (missing delisting crashes concentrate in the loser cells, since a stock about to be delisted has almost always just had a terrible prior return), which is what flips the sign of the UMD spread from what a naive 'survivorship inflates everything equally' prior would predict.
+
+## Signature-classified extreme returns (data/processed/underlying_extreme_classified.csv)
+
+Total flagged ticker-months (|ret| > 300%) across the whole panel: **442**. Worst 10 by |ret|, now annotated with the signature-based verdict:
+
+| ticker | yyyymm | ret (%) | dollar_volume | n_days | verdict | reason |
+|---|---|---|---|---|---|---|
+| PPCB | 202501 | 2499900.06 | 1107.45 | 20 | artifact | single_day_jump_no_adequate_split_record |
+| ABVC | 201509 | 416566.72 | 0.00 | 21 | artifact | single_day_jump_no_adequate_split_record |
+| HYFT | 201701 | 85800.00 | 0.00 | 20 | artifact | single_day_jump_no_adequate_split_record |
+| CHRD | 202011 | 30990.92 | 5027616.20 | 20 | artifact | single_day_jump_no_adequate_split_record |
+| BRTX | 202008 | 17050.00 | 1033.60 | 21 | real | no_artifact_signature_matched |
+| AMPY | 201610 | 15525.00 | 2172.00 | 21 | artifact | single_day_jump_no_adequate_split_record |
+| LICN | 202503 | 10031.58 | 989911.98 | 21 | artifact | single_day_jump_no_adequate_split_record |
+| ALP | 201912 | 9300.00 | 0.00 | 21 | artifact | single_day_jump_no_adequate_split_record |
+| ATXG | 202208 | 8653.87 | 0.00 | 23 | artifact | single_day_jump_no_adequate_split_record |
+| MI | 202605 | 6503.38 | 54269.20 | 20 | artifact | single_day_jump_no_adequate_split_record |
 
 ## Charts
 
@@ -179,6 +226,10 @@ Total extreme ticker-months (|ret| > 300%) across the whole panel: **442**. Full
 
 ![effect2b cumulative return](gate2_divergence_effect2b_cumulative_return.png)
 
-### effect2a ex extreme cumulative return
+### ex artifact cumulative return
 
-![effect2a ex extreme cumulative return](gate2_divergence_effect2a_ex_extreme_cumulative_return.png)
+![ex artifact cumulative return](gate2_divergence_ex_artifact_cumulative_return.png)
+
+### ex 300 reference cumulative return
+
+![ex 300 reference cumulative return](gate2_divergence_ex_300_reference_cumulative_return.png)

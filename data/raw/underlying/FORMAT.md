@@ -182,3 +182,33 @@ records). Treat re-downloads as a new vintage, not a checksum-verifiable
 re-fetch — this is a materially different reproducibility guarantee than the
 Ken French files in `data/raw/`, and should be called out as such wherever this
 data is used.
+
+## Addendum (2026-07-07, added by the pipeline-builder agent during gate-2
+remediation): a shared vendor/Yahoo backfill start date, not real listing dates
+
+Confirmed directly against `fetch_log.csv`: **200 of the 5,009 successfully
+fetched tickers share the identical `first_date` value `1980-03-17`**, including
+well-known, decades-older or newer household names with no plausible reason to
+share a real IPO/listing date -- `BRK.A` (Berkshire Hathaway), `ADP` (Automatic
+Data Processing), and `AMD` (Advanced Micro Devices) are all in this group,
+alongside `AAME`, `ACNT`, `ADI`, `AGYS`, `AMAT`, `ATRO`, `BRID`, `BSET`, `BSIN`,
+`CBSH`, `CINF`, `CMCSA`, `CMTL`, `CSWC`, `EML`, `ESCA`, `FELE`, `FLXS`, and 182
+more.
+
+This is a **Yahoo/vendor backfill cutoff** -- the date some batch process's
+historical-data backfill window happens to start from for these 200 symbols --
+not 200 unrelated companies coincidentally going public on the same day. Do not
+treat any ticker's `first_date` in `fetch_log.csv` as a real listing/IPO date
+without cross-checking it isn't part of this (or a similar) shared-date cluster;
+`(ok["first_date"].value_counts())` surfaces it in one line.
+
+**Downstream consequence, confirmed**: `factors/momentum_underlying.py`'s
+eligible-stock count (12 months of prior-return history required before a ticker
+is usable) jumps from 173 to 383 stocks in a single month (198104) rather than
+growing smoothly, because this entire 200-ticker batch becomes eligible
+simultaneously, ~13 months after their shared fabricated start date. Anyone using
+an eligible-count threshold to pick a "when does coverage become usable" cutoff
+(see `checks/gate2_divergence.py`'s `MIN_ELIGIBLE_FOR_START` rule) should know
+that specific date is shaped by this artifact, not by an organic improvement in
+market coverage. See `notes/2026-07-07-vendor-backfill-start-date.md` in the main
+project for the full analysis.

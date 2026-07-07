@@ -170,8 +170,19 @@ def build_umd(
 
     full_range = pd.period_range(panel["period"].min(), panel["period"].max(), freq="M")
 
-    ret_wide = panel.pivot_table(index="period", columns="ticker", values="ret", aggfunc="first").reindex(full_range)
-    size_wide = panel.pivot_table(index="period", columns="ticker", values=size_col, aggfunc="first").reindex(full_range)
+    # dropna=False is load-bearing, not cosmetic: pivot_table's default (dropna=True)
+    # silently DROPS a ticker column if every value for that column is NaN in THIS
+    # pivot. ret_wide and size_wide are two independent pivots of the same panel, so
+    # a ticker with an all-NaN `ret` (but a valid size_col) would be dropped from
+    # ret_wide while staying in size_wide -- the two frames then have different
+    # column sets, and the boolean `&` a few lines down between misaligned frames
+    # introduces NaN into what must be a strictly boolean mask, which later raises
+    # `ValueError: Cannot mask with non-boolean array containing NA / NaN values`
+    # (reproduced by hand: inject a ticker with ret all NaN and call build_umd).
+    # dropna=False keeps every ticker present in `panel` as a column in BOTH pivots,
+    # so they always share an identical column set and align cleanly.
+    ret_wide = panel.pivot_table(index="period", columns="ticker", values="ret", aggfunc="first", dropna=False).reindex(full_range)
+    size_wide = panel.pivot_table(index="period", columns="ticker", values=size_col, aggfunc="first", dropna=False).reindex(full_range)
 
     # SIZE: size_col at end of t-1. Never contemporaneous.
     mktcap_lag1 = size_wide.shift(1)
@@ -286,7 +297,10 @@ def build_wml(panel: pd.DataFrame) -> pd.DataFrame:
     panel["period"] = _to_period_index(panel["yyyymm"])
     full_range = pd.period_range(panel["period"].min(), panel["period"].max(), freq="M")
 
-    ret_wide = panel.pivot_table(index="period", columns="ticker", values="ret", aggfunc="first").reindex(full_range)
+    # dropna=False for consistency with build_umd (see its comment) -- no cross-frame
+    # misalignment is possible here since build_wml only pivots one column, but this
+    # keeps every panel ticker present in ret_wide regardless of an all-NaN history.
+    ret_wide = panel.pivot_table(index="period", columns="ticker", values="ret", aggfunc="first", dropna=False).reindex(full_range)
 
     signal_mask = pd.DataFrame(True, index=ret_wide.index, columns=ret_wide.columns)
     cum_factor = pd.DataFrame(1.0, index=ret_wide.index, columns=ret_wide.columns)
@@ -330,6 +344,35 @@ def build_wml(panel: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(records).set_index("yyyymm").sort_index()
 
 
+def _regression_test_all_nan_ticker(fixture_panel: pd.DataFrame) -> None:
+    """Regression test for the all-NaN-ret ticker bug (fixed by dropna=False in the
+    two pivot_table calls above): a ticker whose `ret` is entirely NaN but whose
+    size_col is NOT all-NaN used to make pivot_table's default dropna=True drop that
+    ticker from ret_wide but keep it in size_wide, so the two frames had different
+    column sets -- the misaligned boolean `&` a few lines up then introduced NaN
+    into what must be a strictly boolean eligibility mask, raising
+    `ValueError: Cannot mask with non-boolean array containing NA / NaN values`.
+    Reproduce by injecting a ticker ("PTAC", matching the bug report's example)
+    with ret set entirely to NaN and a valid mktcap, and confirming build_umd no
+    longer raises and PTAC is correctly never eligible (all-NaN ret can never
+    satisfy the holding-return-present requirement).
+    """
+    panel = fixture_panel.copy()
+    donor = panel[panel["ticker"] == panel["ticker"].iloc[0]].copy()
+    donor["ticker"] = "PTAC"
+    donor["ret"] = np.nan  # mktcap stays valid -> this is exactly the bug's trigger shape
+    panel_with_bug_case = pd.concat([panel, donor], ignore_index=True)
+
+    umd = build_umd(panel_with_bug_case)  # must not raise
+
+    # PTAC must never be part of any cell (its ret is always NaN, so it can never be
+    # eligible), and the rest of the panel's results must be UNCHANGED by its presence.
+    umd_without_ptac = build_umd(panel)
+    pd.testing.assert_frame_equal(umd, umd_without_ptac)
+    print("REGRESSION TEST (all-NaN-ret ticker, e.g. PTAC) PASSED: "
+          "build_umd no longer raises, and results are unchanged by the all-NaN ticker's presence.")
+
+
 if __name__ == "__main__":
     from pathlib import Path
 
@@ -355,3 +398,6 @@ if __name__ == "__main__":
         print()
         print("n months with a valid umd_vw:", umd["umd_vw"].notna().sum(), "/", len(umd))
         print("n months with a valid umd_ew:", umd["umd_ew"].notna().sum(), "/", len(umd))
+
+        print()
+        _regression_test_all_nan_ticker(panel)
