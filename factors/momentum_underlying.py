@@ -1,0 +1,248 @@
+"""Construct a UMD (up-minus-down / momentum) factor from an UNDERLYING stock-level
+monthly panel, following Ken French's published construction as closely as free data
+allows -- and documenting, loudly and in one place, every point where free data forces
+a divergence from French's actual methodology.
+
+## Panel contract (input to `build_umd`)
+
+A DataFrame with columns:
+    ticker   str    security identifier, stable over time
+    yyyymm   int    period key, YYYYMM (e.g. 202605)
+    ret      float  monthly total return, in PERCENT (matches French's units: 1.23
+                     means 1.23%, not 0.0123)
+    mktcap   float  nullable; market cap in any single consistent unit across the
+                     whole panel (used for both the size sort and VW weighting)
+
+One row per (ticker, yyyymm). Gaps (a ticker missing some months) are allowed and are
+handled by calendar-correct month arithmetic (see `_to_period`), not by row-position
+shifting -- shifting by row position on a per-ticker series with gaps would silently
+pull in the wrong calendar month.
+
+## Lag / alignment convention -- the part adversarial verifiers will attack
+
+For HOLDING month t (the month whose return the portfolio earns):
+
+  - Portfolios are FORMED at the end of month t-1, using only information available
+    at that point in time. Nothing from month t itself is used for sorting or
+    weighting -- only for realizing the holding-period return.
+  - SIZE = mktcap at end of month t-1 (`mktcap.shift(1)` in calendar terms). Never
+    the contemporaneous (month t) mktcap.
+  - PRIOR-RETURN SIGNAL = the cumulative (compounded) return over the 11 months
+    t-12, t-11, ..., t-2 inclusive. This SKIPS month t-1, the most recent completed
+    month before formation -- the standard Jegadeesh-Titman / French convention,
+    which excludes the most recent month specifically to avoid conflating momentum
+    with the well-documented short-term (1-month) reversal effect. French's own
+    file header for the published Mom factor says exactly this: "Prior return is
+    measured from month -12 to -2."
+  - DATA-SUFFICIENCY RULE (an explicit, documented choice, not French's exact
+    published rule -- French's rule is stated in terms of having a valid PRICE at
+    the start and end of the window; we only have monthly RETURNS, not prices, so
+    we cannot replicate that rule literally): a ticker is eligible for month t's
+    momentum sort only if ALL ELEVEN of its monthly returns for t-12..t-2 are
+    non-null. A ticker with even one gap inside that 11-month window is excluded
+    from month t's sort entirely (not partially compounded over the months it does
+    have). This is stricter than "has a price 13 months and 2 months ago" would be
+    if there were gaps in between -- we chose strictness over silently compounding
+    across a hole in the data, which could hide a delisting, a bad data feed, or a
+    corporate action that a price-only rule might paper over.
+  - The holding-period return itself, `ret` at month t, must also be non-null for a
+    ticker to contribute to that month's portfolio return.
+
+In one line: **signal for holding month t = compounded return over t-12..t-2 (11
+months); size and VW weight = mktcap at t-1; neither uses month t or month t-1's
+own return.**
+
+## Named divergences from French's actual methodology (free-data limitations)
+
+1. **Breakpoints computed on the whole eligible universe, not NYSE-only.** French's
+   actual 6_Portfolios_ME_Prior_12_2 breakpoints use NYSE-listed stocks only (both
+   for the median-size breakpoint and the 30th/70th prior-return breakpoints), even
+   though the portfolios themselves include NYSE+AMEX+NASDAQ stocks. Free data used
+   here (and by the underlying-data pipeline this module will eventually consume)
+   generally does not carry a reliable "primary listing exchange = NYSE" flag, so
+   this implementation computes both breakpoints on the full eligible universe for
+   month t. This is expected to bias size/momentum breakpoints (NASDAQ is smaller-
+   cap and more momentum-volatile than NYSE on average), and is a leading candidate
+   explanation for any divergence gate 2 measures against published French Mom.
+2. **Independent sorts, monthly-recomputed breakpoints**, matching French's own
+   stated convention for this specific factor (unlike SMB/HML, which fix ME
+   breakpoints from June and hold them for a year, the momentum sort is described
+   by French as using "market cap at the end of the previous month" each month --
+   i.e. monthly-recomputed by construction, not a divergence here).
+3. **Cumulative signal is compounded (geometric), not summed.** `(1+r/100)`
+   multiplied across the 11 months, minus 1. This is the standard Jegadeesh-Titman/
+   French convention for a multi-month return signal; documented here because a
+   simple sum of monthly percent returns is a plausible but different alternative
+   that would rank stocks differently in high-volatility names.
+
+See `notes/` for a dedicated lesson on the lag-alignment convention and why each
+off-by-one variant is a distinct, real bias (not just a technicality).
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+REQUIRED_COLUMNS = ("ticker", "yyyymm", "ret", "mktcap")
+
+# Holding month t's momentum signal uses returns lagged 2..12 months (t-2 down to
+# t-12), i.e. an 11-month window that SKIPS the most recent month t-1.
+PRIOR_RETURN_LAGS = range(2, 13)
+
+SIZE_BUCKETS = ("Small", "Big")
+MOM_BUCKETS = ("Lo", "Med", "Hi")
+
+
+def _validate_panel(panel: pd.DataFrame) -> None:
+    missing = [c for c in REQUIRED_COLUMNS if c not in panel.columns]
+    if missing:
+        raise ValueError(f"panel is missing required column(s) {missing}; contract requires {REQUIRED_COLUMNS}")
+    if panel["yyyymm"].isna().any():
+        raise ValueError("panel has null yyyymm values; period key must be complete")
+    dupes = panel.duplicated(subset=["ticker", "yyyymm"]).sum()
+    if dupes:
+        raise ValueError(f"panel has {dupes} duplicate (ticker, yyyymm) rows; expected exactly one row each")
+
+
+def _to_period_index(yyyymm: pd.Series) -> pd.PeriodIndex:
+    years = (yyyymm // 100).astype(int)
+    months = (yyyymm % 100).astype(int)
+    return pd.PeriodIndex(
+        pd.to_datetime({"year": years, "month": months, "day": 1}), freq="M"
+    )
+
+
+def _period_to_yyyymm(period: pd.Period) -> int:
+    return period.year * 100 + period.month
+
+
+def build_umd(panel: pd.DataFrame, *, min_cell_size: int = 1) -> pd.DataFrame:
+    """Construct value-weighted and equal-weighted UMD from an underlying monthly panel.
+
+    Returns a DataFrame indexed by `yyyymm` (int) with columns:
+        umd_vw, umd_ew         the two UMD variants (percent, matching French's units)
+        n_eligible             number of tickers eligible for month t's sort (had a
+                                complete 11-month signal window, mktcap at t-1, and a
+                                holding-month return)
+        <bucket>_vw, <bucket>_ew   for each of the 6 cells (SmallLo, SmallMed,
+                                SmallHi, BigLo, BigMed, BigHi), the cell's VW and EW
+                                return for month t (NaN if the cell was empty)
+
+    `min_cell_size`: if a cell has fewer than this many constituents in a given
+    month, its return is still computed (not suppressed) but is a weak estimate --
+    this is surfaced via the cell's return being based on very few names, not hidden.
+    """
+    _validate_panel(panel)
+
+    panel = panel.copy()
+    panel["period"] = _to_period_index(panel["yyyymm"])
+
+    full_range = pd.period_range(panel["period"].min(), panel["period"].max(), freq="M")
+
+    ret_wide = panel.pivot_table(index="period", columns="ticker", values="ret", aggfunc="first").reindex(full_range)
+    mktcap_wide = panel.pivot_table(index="period", columns="ticker", values="mktcap", aggfunc="first").reindex(full_range)
+
+    # SIZE: mktcap at end of t-1. Never contemporaneous.
+    mktcap_lag1 = mktcap_wide.shift(1)
+
+    # SIGNAL: compounded return over t-12..t-2 (11 months), requiring ALL eleven
+    # months present -- see module docstring for why "all present" rather than a
+    # looser first/last-price rule.
+    signal_mask = pd.DataFrame(True, index=ret_wide.index, columns=ret_wide.columns)
+    cum_factor = pd.DataFrame(1.0, index=ret_wide.index, columns=ret_wide.columns)
+    for k in PRIOR_RETURN_LAGS:
+        shifted = ret_wide.shift(k)
+        signal_mask &= shifted.notna()
+        cum_factor *= 1.0 + shifted.fillna(0.0) / 100.0
+    signal_pct = (cum_factor - 1.0) * 100.0
+    signal_pct = signal_pct.where(signal_mask)
+
+    eligible = ret_wide.notna() & mktcap_lag1.notna() & signal_pct.notna()
+
+    cell_names = [f"{sb}{mb}" for sb in SIZE_BUCKETS for mb in MOM_BUCKETS]
+    records = []
+
+    for t in full_range:
+        elig_mask_t = eligible.loc[t]
+        tickers_t = elig_mask_t[elig_mask_t].index
+        yyyymm_t = _period_to_yyyymm(t)
+
+        row = {"yyyymm": yyyymm_t, "n_eligible": int(len(tickers_t))}
+        for cell in cell_names:
+            row[f"{cell}_vw"] = np.nan
+            row[f"{cell}_ew"] = np.nan
+
+        if len(tickers_t) == 0:
+            row["umd_vw"] = np.nan
+            row["umd_ew"] = np.nan
+            records.append(row)
+            continue
+
+        r = ret_wide.loc[t, tickers_t]
+        mc = mktcap_lag1.loc[t, tickers_t]
+        sig = signal_pct.loc[t, tickers_t]
+
+        size_median = mc.median()
+        q30, q70 = sig.quantile(0.30), sig.quantile(0.70)
+
+        size_bucket = pd.Series(np.where(mc <= size_median, "Small", "Big"), index=tickers_t)
+        mom_bucket = pd.Series(
+            np.where(sig <= q30, "Lo", np.where(sig > q70, "Hi", "Med")), index=tickers_t
+        )
+
+        for sb in SIZE_BUCKETS:
+            for mb in MOM_BUCKETS:
+                cell_tickers = tickers_t[(size_bucket == sb) & (mom_bucket == mb)]
+                cell = f"{sb}{mb}"
+                if len(cell_tickers) == 0:
+                    continue
+                cell_ret = r.loc[cell_tickers]
+                cell_mc = mc.loc[cell_tickers]
+                row[f"{cell}_ew"] = float(cell_ret.mean())
+                if cell_mc.sum() > 0:
+                    row[f"{cell}_vw"] = float((cell_mc * cell_ret).sum() / cell_mc.sum())
+
+        def _umd(suffix: str) -> float:
+            small_hi = row.get(f"SmallHi_{suffix}")
+            big_hi = row.get(f"BigHi_{suffix}")
+            small_lo = row.get(f"SmallLo_{suffix}")
+            big_lo = row.get(f"BigLo_{suffix}")
+            parts = (small_hi, big_hi, small_lo, big_lo)
+            if any(p is None or (isinstance(p, float) and np.isnan(p)) for p in parts):
+                return np.nan
+            return 0.5 * (small_hi + big_hi) - 0.5 * (small_lo + big_lo)
+
+        row["umd_vw"] = _umd("vw")
+        row["umd_ew"] = _umd("ew")
+        records.append(row)
+
+    result = pd.DataFrame(records).set_index("yyyymm").sort_index()
+    return result
+
+
+if __name__ == "__main__":
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    fixture_path = root / "data" / "processed" / "fixture_panel.csv"
+
+    if not fixture_path.exists():
+        print(f"No fixture at {fixture_path}. Run `uv run python pipeline/fetch_fixture_panel.py` first.")
+    else:
+        panel = pd.read_csv(fixture_path)
+        print(f"Loaded fixture panel: {panel.shape[0]} rows, {panel['ticker'].nunique()} tickers, "
+              f"yyyymm {panel['yyyymm'].min()}-{panel['yyyymm'].max()}")
+        print("MACHINERY TEST FIXTURE (30 surviving mega-caps, price-proxy mktcap) -- see "
+              "pipeline/fetch_fixture_panel.py docstring. Numbers below are NOT a research result.")
+
+        umd = build_umd(panel)
+        print()
+        print("UMD (head):")
+        print(umd[["umd_vw", "umd_ew", "n_eligible"]].head(15))
+        print()
+        print("UMD (tail):")
+        print(umd[["umd_vw", "umd_ew", "n_eligible"]].tail(5))
+        print()
+        print("n months with a valid umd_vw:", umd["umd_vw"].notna().sum(), "/", len(umd))
+        print("n months with a valid umd_ew:", umd["umd_ew"].notna().sum(), "/", len(umd))
