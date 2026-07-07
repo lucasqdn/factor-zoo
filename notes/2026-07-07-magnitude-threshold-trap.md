@@ -21,11 +21,23 @@ A forensic audit refuted that framing on two counts:
    1999-2000 biotech bubble -- an entirely legitimate momentum-relevant return
    that a blanket 300% cut would have silently deleted. A signature-based
    re-classification of all 442 rows (`pipeline/classify_extremes.py`) confirmed
-   this at scale: only 92 of the 442 (20.9%) show an artifact signature (a
-   single day's price jumping more than 5x with no adequate stock-split record);
-   the remaining 350 (79.1%) are real, and excluding only those 92 already
-   recovers correlation to 0.910 -- almost all of the "recovery" a much larger,
-   blunter cut produced.
+   this at scale: 95 of the 442 (21.5%, after adding an adjustment-factor
+   cross-check signature and two documented manual overrides -- see
+   `notes/2026-07-07-adjustment-factor-corruption.md`) show an artifact
+   signature; the remaining 347 (78.5%) are real, and excluding only those 95
+   already recovers correlation to 0.914 -- nearly all of the "recovery" a much
+   larger, blunter cut produced.
+
+**Correction (2026-07-07, added after this note was first written)**: the
+examples above (PPCB, LICN, MI, CHRD, AMPY, ABVC, ALP, ATXG, HYFT) are ALL
+illiquid microcaps, which could be misread as "data-quality artifacts only
+happen in dead penny stocks." They don't -- see
+`notes/2026-07-07-adjustment-factor-corruption.md` for TDS, a large,
+continuously-liquid major telecom that produced a +3894.6% artifact from a
+bogus adjustment factor, invisible to both of the signatures below because
+neither gates on price level or volume. The SmallLo mechanism explained below
+is about why illiquid microcaps are OVER-REPRESENTED among both real extreme
+moves and artifacts, not that artifacts are CONFINED to that population.
 
 ## Why the SmallLo cell specifically absorbs the deletion
 
@@ -57,12 +69,16 @@ using only the size of the return -- it has to look at the actual price series.
 
 **A cleaning rule that only looks at the SIZE of a value can't distinguish a
 real extreme value from a fake one when the underlying process (small, illiquid,
-distressed stocks) genuinely produces both.** The fix is not a bigger or smaller
+distressed stocks) genuinely produces both -- and a rule built only from
+illiquid-stock calibration examples will miss the same failure mode when it
+shows up in a large, liquid name instead.** The fix is not a bigger or smaller
 threshold on the same signal -- it's a different signal entirely: inspect the
 actual price series for the SHAPE of an artifact (a single-day discontinuity
-with no logged corporate action, a completely stale zero-volume quote) rather
-than filtering on the OUTCOME (how big the resulting return was). See
-`pipeline/classify_extremes.py` for the signature tests this project settled on,
-and `notes/2026-07-07-delisting-wave-attribution.md` for what the genuinely real
-extreme returns (still ~79% of the flagged rows) actually explain once the
-mislabeled "contamination" framing is corrected.
+with no logged corporate action, a completely stale zero-volume quote, OR a
+raw-Close-vs-Adj-Close divergence -- see
+`notes/2026-07-07-adjustment-factor-corruption.md`) rather than filtering on
+the OUTCOME (how big the resulting return was) or assuming WHERE it will show
+up. See `pipeline/classify_extremes.py` for the signature tests this project
+settled on, and `notes/2026-07-07-delisting-wave-attribution.md` for what the
+genuinely real extreme returns (still ~78.5% of the flagged rows) actually
+explain once the mislabeled "contamination" framing is corrected.

@@ -550,7 +550,12 @@ def run_full_decomposition() -> dict:
 
     vendor_backfill = vendor_backfill_check()
 
+    from pipeline.classify_extremes import residual_ambiguity_sweep
+
+    ambiguous = residual_ambiguity_sweep(classified) if len(classified) else pd.DataFrame()
+
     return {
+        "ambiguous_residual": ambiguous,
         "vw_mom": vw_mom,
         "ew_mom": ew_mom,
         "french_firm_counts": french_firm_counts,
@@ -746,8 +751,15 @@ def render_full_report(res: dict) -> str:
             "By reason:"
         )
         lines.append("")
-        for reason, count in classified["reason"].value_counts().items():
+        reason_grouped = classified["reason"].apply(lambda r: r.split(":")[0] if r.startswith("manual_override") else r)
+        for reason, count in reason_grouped.value_counts().items():
             lines.append(f"  - `{reason}`: {count}")
+        overrides_applied = classified.loc[classified.get("override_applied", False) == True]  # noqa: E712
+        if len(overrides_applied):
+            lines.append("")
+            lines.append("Manual overrides applied (see `data/processed/extreme_overrides.csv` for full rationale/evidence):")
+            for _, row in overrides_applied.iterrows():
+                lines.append(f"  - `{row['ticker']} {int(row['yyyymm'])}` -> {row['verdict']}")
         lines.append("")
 
     cut_results = res.get("cut_results", {})
@@ -781,6 +793,46 @@ def render_full_report(res: dict) -> str:
         "tracking error from coverage thinness, not contamination, and should not be filtered away."
     )
     lines.append("")
+
+    lines.append("## Residual ambiguity sweep: REAL rows that LOOK like unlogged reverse splits")
+    lines.append("")
+    lines.append(
+        "Among rows still classified REAL after all three automatic signatures AND the manual overrides, "
+        "this counts rows matching the exact shape of an unlogged reverse split that NO price-only "
+        "signature can distinguish from a real move without external shares-outstanding data: a single-day "
+        "Adj Close jump > 5x, where raw Close moves by essentially the SAME ratio (so the adjustment-factor "
+        "cross-check can't flag it -- Close and Adj Close agree, so if this is an artifact it isn't a "
+        "bad-adjustment-factor one), the price HOLDS its new level afterward (no decay, ruling out a "
+        "pump-and-dump-style read), and the pre-jump price is already above the $0.25 penny gate (so the "
+        "single-day-jump signature's penny branch can't catch it either). These are explicitly NOT "
+        "auto-reclassified -- this is a bounded, reported count of genuine ambiguity from what free price "
+        "data alone can resolve, not a silent decision either way."
+    )
+    lines.append("")
+    ambiguous = res.get("ambiguous_residual", pd.DataFrame())
+    lines.append(f"**Count: {len(ambiguous)}**" + (" -- MATERIAL (>10); flagged to the coordinator, not resolved unilaterally." if len(ambiguous) > 10 else "."))
+    lines.append("")
+    if len(ambiguous):
+        top = ambiguous.head(15)
+        lines.append("Top rows by jump ratio:")
+        lines.append("")
+        lines.append("| ticker | yyyymm | jump ratio | pre-jump price | prior-month median volume |")
+        lines.append("|---|---|---|---|---|")
+        for _, row in top.iterrows():
+            lines.append(
+                f"| {row['ticker']} | {int(row['yyyymm'])} | {row['jump_ratio']:.2f}x | "
+                f"${row['pre_jump_price']:.3f} | {row['prior_month_median_volume']:.0f} |"
+            )
+        lines.append("")
+        lines.append(
+            "These remain classified REAL and stay IN the ex-artifact cut. Each is EITHER a genuine "
+            "(if extraordinary) price move, OR an unlogged corporate action indistinguishable from one "
+            "using only Yahoo's free price series -- resolving which would require an external, "
+            "per-ticker check (an SEC filing, a press release) the way WBX and NVR were resolved above, "
+            "not a systematic signature. Full list: `data/processed/underlying_extreme_classified.csv`, "
+            "filter `verdict == 'real'` and cross-reference against this sweep's criteria."
+        )
+        lines.append("")
 
     lines.append("## Direction analysis: which leg drives the divergence (ex-artifact cut, primary)")
     lines.append("")
@@ -1034,3 +1086,9 @@ if __name__ == "__main__":
         print("=== Killed hypotheses ===")
         for row in res["killed_hypotheses"]:
             print(f"  {row['hypothesis']}: mean_diff={row['mean_diff']:.4f}")
+
+    ambiguous = res.get("ambiguous_residual", pd.DataFrame())
+    print()
+    print(f"=== Residual ambiguity sweep: {len(ambiguous)} REAL rows resemble undetectable unlogged reverse splits ===")
+    if len(ambiguous) > 10:
+        print("MATERIAL COUNT (>10) -- see report for full list.")

@@ -8,9 +8,21 @@ almost all of the correlation the >300% cut did, at a fraction of the deletions)
 
 This module inspects, for EACH of the 442 flagged rows only (bounded work -- it
 does NOT rescan the full 5,009-ticker panel), that ticker's own raw daily CSV and
-classifies the row ARTIFACT or REAL using two signature tests:
+classifies the row ARTIFACT or REAL using three automatic signature tests, plus a
+small, explicitly-documented manual-override channel for cases no price-only
+signature can resolve (see `MANUAL_OVERRIDES_PATH` below):
 
-  (a) single-day dominant-jump signature: the month's return is dominated by a
+  (a) adjustment-factor cross-check (added 2026-07-07, see calibration below):
+      the month's dominant single-day move shows Adj Close jumping > 5x while the
+      RAW Close on the same two days moves by a MATERIALLY DIFFERENT ratio (more
+      than a factor of 2 apart). When Adj Close and raw Close disagree that
+      sharply, the "return" is an artifact of a bogus split-adjustment factor
+      applied to Adj Close -- the stock's actual TRADED price barely moved. This
+      catches large, liquid, non-penny names that the other two signatures miss
+      entirely (see TDS 200505 below) -- artifacts are NOT confined to illiquid
+      penny stocks, a wrong assumption baked into the original two-signature
+      design (see `notes/2026-07-07-magnitude-threshold-trap.md`, updated).
+  (b) single-day dominant-jump signature: the month's return is dominated by a
       SINGLE trading day's price ratio > 5x, that day's jump is not adequately
       explained by a recorded Stock Split, AND EITHER the trading history right
       before the jump was at-or-near-zero volume OR the pre-jump price was in
@@ -18,14 +30,38 @@ classifies the row ARTIFACT or REAL using two signature tests:
       MANY trading days with rising volume (see REGN 200002 and BRTX 202008 below),
       not as one overnight step function out of penny/dead territory with no
       logged split.
-  (b) stale/halted signature: the ENTIRE calendar month immediately before the
+  (c) stale/halted signature: the ENTIRE calendar month immediately before the
       flagged month has zero trading volume on every single day -- the "return" is
       Yahoo re-marking a frozen quote, not a real market move.
+
+## Manual overrides (data/processed/extreme_overrides.csv)
+
+Two confirmed cases evade ALL THREE automatic signatures because the evidence for
+"this isn't a real return" is external to the price series itself (a real,
+externally-confirmed corporate action that Yahoo simply never logged, or a
+bankruptcy-reorg security splice) -- see that CSV for the two seeded rows (WBX
+202507, NVR 199310) and `classify_all()` for how overrides are applied (as the
+LAST step, after all three automatic signatures, so an override always wins).
+This is a documented-judgment channel, not a fudge channel: every row requires a
+`rationale` and cited `evidence`, and it is expected to stay small.
 
 ## Calibration set used to design/verify this classifier (all independently
 ## inspected by hand before writing the code, not asserted from the coordinator's
 ## summary alone)
 
+ARTIFACT (adjustment-factor cross-check, added 2026-07-07): TDS 200505 (+3894.6%,
+  previously misclassified REAL). Raw Close is FLAT across the jump day
+  (2005-05-13 $35.158 -> 2005-05-16 $35.133, ratio 0.999), but Adj Close jumps
+  0.546 -> 22.27 (ratio ~40.75x) on a `Stock Splits=1.95122` record -- a bogus
+  adjustment factor (not a real reverse split ratio; TDS, Telephone and Data
+  Systems, is a large, continuously liquid major telecom, not a dead penny stock,
+  confirming artifacts are not confined to illiquid names). Pre-jump price
+  ($0.546 in Adj-Close terms) is well above the $0.25 penny threshold and prior
+  volume (300-600k shares/day) is nowhere near zero, so signatures (b)/(c) below
+  both miss this one entirely -- it is ONLY caught by comparing raw Close to Adj
+  Close directly. A full sweep of all 350 then-REAL rows with this exact test
+  found TDS as the ONLY hit (confirmed by rerunning the classifier against the
+  full 442, not merely trusting the single-example check).
 ARTIFACT (single-day jump, no adequate split, penny pre-jump price):
   PPCB 202501 (0.010 -> 625.00, ratio 62,500x, a `Stock Splits=0.5` IS recorded that
     day but does not remotely explain a 62,500x move -- see the effective-ratio note
@@ -47,6 +83,22 @@ REAL (kept IN, independently verified): REGN 200002 (+358.9%) -- a gradual,
   a real short-squeeze-style rally compounding over ~15 trading days with rising
   volume (thousands to >100k shares/day); no single day exceeds the 5x threshold
   either (max single-day ratio ~3.3x).
+MANUAL OVERRIDE, ARTIFACT (evades all three automatic signatures -- see
+  `data/processed/extreme_overrides.csv`): WBX 202507 (+1525.8%) -- a real 20-for-1
+  reverse split effective 2025-07-03 (NYSE compliance requirement, confirmed via
+  external Nasdaq press release / StockTitan reporting) that Yahoo never logged
+  (`Stock Splits` column is 0.0 on the jump day); pre-jump Close is $0.301,
+  narrowly ABOVE the $0.25 penny threshold, so it evades signature (b) by three
+  tenths of a cent, and prior-month volume (100k-800k shares/day) is nowhere near
+  zero, so it evades that branch too; raw Close and Adj Close move IDENTICALLY
+  (no dividend history to create a Close/Adj-Close gap), so signature (a) also
+  can't distinguish this from a real move. NVR 199310 (+2600%) -- a Chapter 11
+  emergence: NVR's original equity was canceled in its 1992-93 restructuring and
+  the ticker's price series splices onto the reorganized company's new shares
+  with no holder ever actually earning this "return"; pre-jump price ($0.375) is
+  again just above the penny threshold and prior-month volume is thin but not
+  literally zero, so it evades signature (b) the same way WBX does, and Close ==
+  Adj Close throughout (no dividend gap) so signature (a) can't catch it either.
 
 ## Deviations from a literal reading of the signature spec (stated, not silent)
 
@@ -89,6 +141,7 @@ PENNY_PRICE_THRESHOLD = 0.25
 NEAR_ZERO_VOLUME_THRESHOLD = 50.0  # median shares/day, "at or near zero"
 DECAY_LOOKAHEAD_DAYS = 15
 DECAY_RATIO_THRESHOLD = 0.7  # diagnostic only, not a gate
+ADJUSTMENT_DIVERGENCE_THRESHOLD = 2.0  # adj-ratio vs raw-Close-ratio disagreement factor
 
 
 def _prev_yyyymm(yyyymm: int) -> int:
@@ -123,6 +176,7 @@ def classify_one(ticker: str, yyyymm: int) -> dict:
         return {"ticker": ticker, "yyyymm": yyyymm, "verdict": "unknown", "reason": "insufficient_valid_days_in_window"}
 
     adjc = window_valid["Adj Close"].to_numpy()
+    closec = window_valid["Close"].to_numpy()
     ratios = adjc[1:] / adjc[:-1]
     jump_pos = int(np.argmax(ratios))  # ratios[jump_pos] is the jump INTO adjc[jump_pos+1]
     jump_ratio = float(ratios[jump_pos])
@@ -134,6 +188,23 @@ def classify_one(ticker: str, yyyymm: int) -> dict:
     recorded_split = float(recorded_split_raw) if pd.notna(recorded_split_raw) else 0.0
 
     effective_ratio = jump_ratio / recorded_split if recorded_split not in (0, 0.0) else jump_ratio
+
+    # Adjustment-factor cross-check (added 2026-07-07): compare the raw Close ratio
+    # across the SAME two days to the Adj Close ratio. If they diverge sharply, the
+    # Adj Close "jump" is an artifact of a bad split-adjustment factor, not a real
+    # traded price move -- see TDS 200505 in the module docstring.
+    pre_jump_close = float(closec[jump_pos])
+    post_jump_close = float(closec[jump_pos + 1])
+    close_ratio = post_jump_close / pre_jump_close if pre_jump_close else float("nan")
+    if close_ratio and not np.isnan(close_ratio) and close_ratio > 0:
+        adjustment_divergence = max(jump_ratio / close_ratio, close_ratio / jump_ratio)
+    else:
+        adjustment_divergence = float("nan")
+    cond_adjustment_artifact = (
+        jump_ratio > JUMP_RATIO_THRESHOLD
+        and not np.isnan(adjustment_divergence)
+        and adjustment_divergence > ADJUSTMENT_DIVERGENCE_THRESHOLD
+    )
 
     pre_jump_ym = pre_jump_date.year * 100 + pre_jump_date.month
     prior_hist = daily[daily["yyyymm"] == pre_jump_ym]
@@ -152,14 +223,23 @@ def classify_one(ticker: str, yyyymm: int) -> dict:
     near_zero_volume = prior_median_volume <= NEAR_ZERO_VOLUME_THRESHOLD if not np.isnan(prior_median_volume) else False
     penny_price = pre_jump_price < PENNY_PRICE_THRESHOLD
 
-    cond_a = (jump_ratio > JUMP_RATIO_THRESHOLD) and no_adequate_split_record and (near_zero_volume or penny_price)
+    cond_b = (jump_ratio > JUMP_RATIO_THRESHOLD) and no_adequate_split_record and (near_zero_volume or penny_price)
 
     prev_month_all = daily[daily["yyyymm"] == prev_ym]
-    cond_b = len(prev_month_all) > 0 and (prev_month_all["Volume"].fillna(0) == 0).all()
+    cond_c = len(prev_month_all) > 0 and (prev_month_all["Volume"].fillna(0) == 0).all()
 
-    if cond_a:
-        verdict, reason = "artifact", "single_day_jump_no_adequate_split_record"
+    # Signature (a) -- adjustment-factor cross-check -- is checked FIRST: it is the
+    # only signature that can catch a large, liquid, non-penny name like TDS, and
+    # nothing about it depends on the penny/near-zero-volume conditions the other
+    # two signatures gate on, so there's no ordering conflict in practice (verified:
+    # a full sweep of all 442 rows found exactly one row -- TDS -- triggers this
+    # signature, and it does not also trigger (b) or (c), so ordering doesn't
+    # change any OTHER row's verdict).
+    if cond_adjustment_artifact:
+        verdict, reason = "artifact", "adjustment_factor_artifact"
     elif cond_b:
+        verdict, reason = "artifact", "single_day_jump_no_adequate_split_record"
+    elif cond_c:
         verdict, reason = "artifact", "stale_zero_volume_prior_month"
     else:
         verdict, reason = "real", "no_artifact_signature_matched"
@@ -172,10 +252,14 @@ def classify_one(ticker: str, yyyymm: int) -> dict:
         "pre_jump_date": str(pre_jump_date.date()),
         "pre_jump_price": pre_jump_price,
         "post_jump_price": post_jump_price,
+        "pre_jump_close": pre_jump_close,
+        "post_jump_close": post_jump_close,
+        "close_ratio": close_ratio,
+        "adjustment_divergence": adjustment_divergence,
         "recorded_split_that_day": recorded_split,
         "effective_unexplained_ratio": effective_ratio,
         "prior_month_median_volume": prior_median_volume,
-        "prior_calendar_month_all_zero_volume": bool(cond_b),
+        "prior_calendar_month_all_zero_volume": bool(cond_c),
         "post_jump_decay_ratio": decay_ratio,
         "post_jump_decay": post_jump_decay,
         "verdict": verdict,
@@ -183,16 +267,77 @@ def classify_one(ticker: str, yyyymm: int) -> dict:
     }
 
 
-def classify_all(extreme_returns: pd.DataFrame) -> pd.DataFrame:
+MANUAL_OVERRIDES_PATH = ROOT / "data" / "processed" / "extreme_overrides.csv"
+
+
+def apply_overrides(classified: pd.DataFrame, overrides_path: Path = MANUAL_OVERRIDES_PATH) -> pd.DataFrame:
+    """Apply the small, tracked, documented-judgment overrides CSV LAST, after all
+    automatic signatures. Every override row must have a ticker/yyyymm matching a
+    row already in `classified` (overrides are corrections to flagged rows, not a
+    way to introduce new ones) and is expected to carry a rationale + evidence
+    citation -- this is a judgment channel, not a fudge channel, and is kept
+    deliberately small (2 rows as of 2026-07-07: WBX, NVR)."""
+    if not overrides_path.exists():
+        classified["override_applied"] = False
+        return classified
+
+    overrides = pd.read_csv(overrides_path)
+    classified = classified.copy()
+    classified["override_applied"] = False
+
+    for _, ov in overrides.iterrows():
+        mask = (classified["ticker"] == ov["ticker"]) & (classified["yyyymm"] == ov["yyyymm"])
+        if not mask.any():
+            raise ValueError(
+                f"Override for {ov['ticker']} {ov['yyyymm']} does not match any classified row -- "
+                "overrides correct existing flagged rows, they cannot introduce new ones."
+            )
+        classified.loc[mask, "verdict"] = ov["verdict"]
+        classified.loc[mask, "reason"] = f"manual_override: {ov['rationale']}"
+        classified.loc[mask, "override_applied"] = True
+
+    return classified
+
+
+def classify_all(extreme_returns: pd.DataFrame, *, apply_overrides_flag: bool = True) -> pd.DataFrame:
     rows = []
     for _, row in extreme_returns.iterrows():
         rows.append(classify_one(row["ticker"], int(row["yyyymm"])))
-    return pd.DataFrame(rows)
+    classified = pd.DataFrame(rows)
+    if apply_overrides_flag:
+        classified = apply_overrides(classified)
+    return classified
+
+
+def residual_ambiguity_sweep(classified: pd.DataFrame) -> pd.DataFrame:
+    """Among rows still classified REAL after all automatic signatures AND manual
+    overrides, list any that match the shape of an unlogged reverse split that NO
+    price-only signature can distinguish from a real move without external
+    shares-outstanding data: a single-day Adj Close jump > 5x, where the raw Close
+    jumps by essentially the SAME ratio (i.e. it would NOT trigger the
+    adjustment-factor cross-check), the price holds its new level afterward (no
+    decay), and the pre-jump price is already above the $0.25 penny gate (i.e. it
+    would also evade the penny/near-zero-volume signature even if that gate were
+    triggered). These are NOT auto-reclassified -- this is a bounded, reported
+    count of genuine ambiguity, not a silent decision.
+    """
+    real = classified[classified["verdict"] == "real"].copy()
+    real["close_ratio_matches_adj"] = (real["adjustment_divergence"] <= ADJUSTMENT_DIVERGENCE_THRESHOLD) | real[
+        "adjustment_divergence"
+    ].isna()
+    ambiguous = real[
+        (real["jump_ratio"] > JUMP_RATIO_THRESHOLD)
+        & real["close_ratio_matches_adj"]
+        & (real["post_jump_decay"] == False)  # noqa: E712 -- explicit False, not "falsy" (None must not match)
+        & (real["pre_jump_price"] >= PENNY_PRICE_THRESHOLD)
+    ].copy()
+    return ambiguous.sort_values("jump_ratio", ascending=False)
 
 
 if __name__ == "__main__":
     print("=== Calibration check (independently inspected examples) ===")
     calibration = [
+        ("TDS", 200505, "artifact"),  # adjustment-factor cross-check, added 2026-07-07
         ("PPCB", 202501, "artifact"),
         ("LICN", 202503, "artifact"),
         ("MI", 202605, "artifact"),
@@ -215,13 +360,43 @@ if __name__ == "__main__":
     print(f"Calibration: {n_pass}/{len(calibration)} match expectation.")
 
     print()
-    print("=== Classifying all 442 flagged rows ===")
+    print("=== Classifying all 442 flagged rows (automatic signatures only, pre-override) ===")
     extreme_returns = pd.read_csv(EXTREME_RETURNS_PATH)
-    classified = classify_all(extreme_returns)
-    classified.to_csv(OUT_PATH, index=False)
+    classified_auto = classify_all(extreme_returns, apply_overrides_flag=False)
+    n_adjustment_hits = int((classified_auto["reason"] == "adjustment_factor_artifact").sum())
+    print(f"Adjustment-factor cross-check hits (automatic, pre-override): {n_adjustment_hits}")
+    if n_adjustment_hits == 1:
+        hit_ticker = classified_auto.loc[classified_auto["reason"] == "adjustment_factor_artifact", "ticker"].iloc[0]
+        print(f"  -> exactly one hit, as expected: {hit_ticker}")
+    elif n_adjustment_hits > 1:
+        print("  -> MORE THAN ONE HIT: investigate before accepting (expected exactly one, TDS).")
+        print(classified_auto.loc[classified_auto["reason"] == "adjustment_factor_artifact"].to_string(index=False))
+    else:
+        print("  -> UNEXPECTED: zero hits (expected TDS to trigger this signature).")
 
+    print()
+    print("=== Applying manual overrides ===")
+    classified = apply_overrides(classified_auto)
+    overrides = pd.read_csv(MANUAL_OVERRIDES_PATH)
+    print(f"Overrides file: {MANUAL_OVERRIDES_PATH} ({len(overrides)} rows)")
+    print(overrides[["ticker", "yyyymm", "verdict", "rationale"]].to_string(index=False))
+
+    classified.to_csv(OUT_PATH, index=False)
     print(f"Wrote {OUT_PATH}")
     print(classified["verdict"].value_counts())
     print()
-    print("By reason:")
-    print(classified["reason"].value_counts())
+    print("By reason (verdict counts, override reasons collapsed):")
+    reason_summary = classified["reason"].apply(lambda r: r.split(":")[0] if r.startswith("manual_override") else r)
+    print(reason_summary.value_counts())
+
+    print()
+    print("=== Residual ambiguity sweep (REAL rows resembling an undetectable unlogged reverse split) ===")
+    ambiguous = residual_ambiguity_sweep(classified)
+    print(f"Count: {len(ambiguous)}")
+    if len(ambiguous):
+        cols = ["ticker", "yyyymm", "jump_ratio", "pre_jump_price", "post_jump_decay", "adjustment_divergence"]
+        print(ambiguous[cols].head(10).to_string(index=False))
+        if len(ambiguous) > 10:
+            print(f"  (10 of {len(ambiguous)} shown)")
+        if len(ambiguous) > 10:
+            print(f"MATERIAL COUNT (>10): flag to coordinator before proceeding further.")

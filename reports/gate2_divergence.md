@@ -123,19 +123,53 @@ French's `firm_counts` section sums to the total number of stocks placed into AN
 
 **Revision note: the original version of this report excluded all 442 extreme-return ticker-months by a blanket |ret|>300% threshold and called the resulting correlation recovery "contamination." A forensic audit REFUTED that framing**: the worst-10 by magnitude are 9/10 genuine data artifacts (unlogged reverse splits, in-history ticker reuse, stale zero-volume quotes -- see below), but a sample of the 300-500% band was ~75% REAL, volume-confirmed moves (e.g. REGN 200002's real biotech-bubble rally), and a >1000%-only cut recovers nearly all of the correlation the >300% cut did, at a fraction of the deletions. **A magnitude threshold deletes real economics, not just artifacts** -- see `notes/2026-07-07-magnitude-threshold-trap.md`. This report now uses a SIGNATURE-BASED classification of the 442 flagged rows (`pipeline/classify_extremes.py` -> `data/processed/underlying_extreme_classified.csv`) and presents three cuts side by side so the reader can see exactly what changes and why.
 
-**Classification result: 92 of 442 flagged ticker-months (20.8%) classified ARTIFACT; 350 (79.2%) classified REAL and kept IN the panel.** By reason:
+**Classification result: 95 of 442 flagged ticker-months (21.5%) classified ARTIFACT; 347 (78.5%) classified REAL and kept IN the panel.** By reason:
 
-  - `no_artifact_signature_matched`: 350
+  - `no_artifact_signature_matched`: 347
   - `single_day_jump_no_adequate_split_record`: 70
   - `stale_zero_volume_prior_month`: 22
+  - `manual_override`: 2
+  - `adjustment_factor_artifact`: 1
+
+Manual overrides applied (see `data/processed/extreme_overrides.csv` for full rationale/evidence):
+  - `NVR 199310` -> artifact
+  - `WBX 202507` -> artifact
 
 | cut | n excluded | corr | mean spread (ours - French) | tracking error | max abs diff |
 |---|---|---|---|---|---|
 | raw (no exclusion) | 0 | 0.0432 | -3.3162 | 62.1803 | 1444.2138 |
-| **ex-artifact (new primary cut)** | 92 | 0.9096 | -0.3228 | 1.8061 | 13.5676 |
+| **ex-artifact (new primary cut)** | 95 | 0.9137 | -0.3039 | 1.7578 | 13.5676 |
 | ex-300% (superseded, kept for reference) | 442 | 0.9273 | -0.1437 | 1.5883 | 8.7333 |
 
 **Rewritten conclusion**: the correlation recovery is driven by a SMALL, PROVABLE subset of artifacts (the ex-artifact cut excludes only ~21% of the 442 flagged rows, not all of them, and still recovers most of the ex-300% cut's correlation gain). The remaining extreme returns kept in the ex-artifact cut are REAL small-cap economics -- amplified by our THIN CELLS (one genuine +400% month moves our sparse SmallLo cell, which might hold a few dozen names some months, far more than it moves French's cell of thousands of stocks). That residual noise is tracking error from coverage thinness, not contamination, and should not be filtered away.
+
+## Residual ambiguity sweep: REAL rows that LOOK like unlogged reverse splits
+
+Among rows still classified REAL after all three automatic signatures AND the manual overrides, this counts rows matching the exact shape of an unlogged reverse split that NO price-only signature can distinguish from a real move without external shares-outstanding data: a single-day Adj Close jump > 5x, where raw Close moves by essentially the SAME ratio (so the adjustment-factor cross-check can't flag it -- Close and Adj Close agree, so if this is an artifact it isn't a bad-adjustment-factor one), the price HOLDS its new level afterward (no decay, ruling out a pump-and-dump-style read), and the pre-jump price is already above the $0.25 penny gate (so the single-day-jump signature's penny branch can't catch it either). These are explicitly NOT auto-reclassified -- this is a bounded, reported count of genuine ambiguity from what free price data alone can resolve, not a silent decision either way.
+
+**Count: 35** -- MATERIAL (>10); flagged to the coordinator, not resolved unilaterally.
+
+Top rows by jump ratio:
+
+| ticker | yyyymm | jump ratio | pre-jump price | prior-month median volume |
+|---|---|---|---|---|
+| HAO | 202501 | 24.37x | $13.184 | 17058 |
+| DRIO | 201911 | 20.77x | $4.140 | 1952 |
+| SXTC | 202205 | 16.81x | $423.750 | 175 |
+| DKI | 202605 | 16.70x | $0.336 | 77150 |
+| GMM | 202411 | 15.68x | $11.450 | 26609 |
+| ABTS | 202503 | 14.81x | $0.252 | 27700 |
+| SPRB | 202510 | 14.78x | $8.820 | 171100 |
+| UBXG | 202411 | 14.17x | $6.900 | 16290 |
+| SSII | 202409 | 12.47x | $0.320 | 750 |
+| PSHG | 202011 | 9.88x | $6.450 | 70226 |
+| JL | 202412 | 9.87x | $0.317 | 86500 |
+| SLXN | 202411 | 9.79x | $42.750 | 2790 |
+| OMH | 202503 | 9.78x | $0.255 | 14800 |
+| DFDV | 202504 | 9.42x | $0.571 | 2818900 |
+| NYC | 202301 | 9.16x | $1.710 | 23100 |
+
+These remain classified REAL and stay IN the ex-artifact cut. Each is EITHER a genuine (if extraordinary) price move, OR an unlogged corporate action indistinguishable from one using only Yahoo's free price series -- resolving which would require an external, per-ticker check (an SEC filing, a press release) the way WBX and NVR were resolved above, not a systematic signature. Full list: `data/processed/underlying_extreme_classified.csv`, filter `verdict == 'real'` and cross-reference against this sweep's criteria.
 
 ## Direction analysis: which leg drives the divergence (ex-artifact cut, primary)
 
@@ -143,10 +177,10 @@ Hypothesis (survivorship bias mechanism): dead losers are absent from free data,
 
 | leg | n months | mean ours | mean French (EW analog) | mean spread (ours - French) | corr |
 |---|---|---|---|---|---|
-| SmallLo | 542 | 1.7918 | 0.7561 | 1.0357 | 0.9201 |
-| SmallHi | 542 | 2.0394 | 1.4990 | 0.5404 | 0.9451 |
+| SmallLo | 542 | 1.7547 | 0.7561 | 0.9986 | 0.9257 |
+| SmallHi | 542 | 2.0401 | 1.4990 | 0.5410 | 0.9451 |
 | BigLo | 542 | 1.1342 | 0.8332 | 0.3010 | 0.9662 |
-| BigHi | 542 | 1.3717 | 1.2210 | 0.1507 | 0.9755 |
+| BigHi | 542 | 1.3718 | 1.2210 | 0.1508 | 0.9755 |
 
 ## Full residual attribution (ex-300% reference cut, restricted window, 542 months)
 
