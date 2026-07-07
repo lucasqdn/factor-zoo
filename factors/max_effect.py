@@ -30,28 +30,45 @@ This module guards the signal in two layers, per the "reuse/extend" instruction:
    every one of the 435 flagged ticker-months (bounded work, not a full second
    classifier), catching artifacts the monthly classifier's endpoint-only view
    misses. Measured result: only 1 additional artifact found this way among the
-   327 previously-uncovered rows -- meaning the daily adjustment-divergence
-   signature specifically does NOT explain most of the residual extreme
-   single-day returns. That is informative, not a failure: many of MAX's
-   legitimately most extreme observations (e.g. AMC in January 2021, a real
-   short-squeeze day, independently confirmed during gate 2's corporate-action
-   research) are SUPPOSED to be extreme -- that is the entire economic premise of
-   the MAX signal. A magnitude-only exclusion of all 435 would delete real
-   lottery-demand signal along with true artifacts, exactly the mistake
-   `notes/2026-07-07-magnitude-threshold-trap.md` already documented and warned
-   against for the momentum/reversal factors.
+   327 previously-uncovered rows.
+
+**This near-null count UNDERCOUNTS the true artifact rate -- it is not evidence
+those 326 rows are mostly real.** A spot-check of the 5 largest uncovered
+`max_daily_ret` values (NCPL 202011, SRXH 201211, ORLA 201812, TII 202104, JXG
+201412) found all 5 to be near-certain artifacts on direct inspection of the
+underlying daily price/volume series -- e.g. NCPL jumps from $0.21 to
+$476-$599.90 on 2020-11-11 with **27 shares of volume**, and SRXH jumps from
+$4.62 to $4,622.22 on 2012-11-30 with **zero volume that day**. Both are
+textbook stale/bad-quote artifacts (a price re-mark with no real trading behind
+it), and both are structurally INVISIBLE to the adjustment-divergence signature:
+Close and Adj Close move identically in both cases (divergence ratio exactly
+1.0), because this artifact mechanism has nothing to do with a backward-
+adjustment factor at all -- there is no split-adjustment divergence for the
+signature to detect. The daily guard's near-null extra-artifact count therefore
+reflects the signature's blind spot to THIS class of artifact, not a genuine
+absence of remaining artifacts among the 326 unflagged rows.
+
+**Practical consequence for this factor's conclusion**: because the ex-artifact
+guard is known to undercount, `reports/phase3_max.md`'s non-replication finding
+does NOT rest on trusting this guard's coverage. It rests on the worst-case
+bracket, which excludes ALL 435 flagged ticker-months (not just the 109
+classified artifacts) regardless of guard precision -- a deliberately pessimistic
+cut that requires no assumption about how many of the 326 unflagged rows are
+real. That worst-case cut still shows the same wrong-signed, statistically
+insignificant result as the primary cut (see the report), which is why the
+report's verdict stands despite this guard's disclosed limitation: the
+conclusion is bracket-robust, not guard-coverage-dependent.
 
 **Named, disclosed residual limitation**: the daily adjustment-divergence
 signature can only catch artifacts where Adj Close and raw Close DISAGREE (a bad
-backward-adjustment factor). It CANNOT catch an unlogged split/reorg where Close
-and Adj Close move identically together (no logged split exists to create a
-divergence in the first place) if that event's monthly endpoint return also
-happens not to exceed the monthly classifier's 300% threshold. This is a real gap,
-stated here rather than silently left implicit -- see `reports/phase3_max.md`'s
-worst-case bracket, which bounds it the same way gate 2 bounded its own residual
-ambiguity: by excluding ALL 435 flagged ticker-months (not just the 109 classified
-artifacts) as a deliberately pessimistic outer bound, not by claiming full
-resolution.
+backward-adjustment factor). It CANNOT catch a stale/zero-volume price re-mark or
+an unlogged split/reorg where Close and Adj Close move identically together (no
+divergence exists to detect in the first place), including when that event's
+monthly endpoint return also happens not to exceed the monthly classifier's 300%
+threshold. This is a real, now spot-check-confirmed gap, stated here rather than
+silently left implicit -- see `reports/phase3_max.md`'s worst-case bracket for
+how the report's conclusion is bounded against it without relying on this
+guard's precision.
 """
 
 from __future__ import annotations

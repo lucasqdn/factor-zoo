@@ -39,14 +39,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from factors.contested_common import build_tercile_long_short, full_calendar_range, pivot_wide  # noqa: E402
 
 
-def build_str(panel: pd.DataFrame) -> pd.DataFrame:
+def build_str(panel: pd.DataFrame, *, dollar_volume_floor: float | None = None) -> pd.DataFrame:
     """Returns a DataFrame indexed by yyyymm with columns n_eligible, bottom30_ret
     (losers), top30_ret (winners), long_short (= losers - winners; positive means
-    the reversal anomaly shows up)."""
+    the reversal anomaly shows up).
+
+    `dollar_volume_floor`, if given, restricts the eligible universe to stocks
+    whose `dollar_volume` AT SIGNAL TIME (month t-1, the same month the signal
+    itself is measured in -- same lag as the signal) is at or above the floor.
+    This is a liquidity-sensitivity cut, not part of the base construction: EW
+    short-term reversal is textbook-vulnerable to microstructure noise (bid-ask
+    bounce, stale prices -- Lehmann 1990, Conrad & Kaul 1993) concentrated in
+    illiquid names, and a dollar-volume floor is the standard way that
+    literature checks whether a measured EW effect survives once the most
+    micro-structure-noisy names are removed. See `checks/phase3_str.py` and
+    `reports/phase3_str.md`'s liquidity-floor section for the sensitivity
+    results this produces."""
     full_range = full_calendar_range(panel)
     ret_wide = pivot_wide(panel, "ret", full_range=full_range)
 
     signal_wide = ret_wide.shift(1)  # month t-1's own return, calendar-correct shift
+
+    if dollar_volume_floor is not None:
+        dv_wide = pivot_wide(panel, "dollar_volume", full_range=full_range)
+        dv_signal_wide = dv_wide.shift(1)  # same lag as the signal: liquidity measured at signal time
+        signal_wide = signal_wide.where(dv_signal_wide >= dollar_volume_floor)
 
     return build_tercile_long_short(signal_wide, ret_wide, lo_label="bottom30", hi_label="top30")
 

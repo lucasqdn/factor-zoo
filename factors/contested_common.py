@@ -432,7 +432,7 @@ def render_phase3_report(res: dict) -> str:
             f"{st['t_simple']:.3f} | {st['t_nw']:.3f} | {alpha_str} | {alpha_t_str} |"
         )
     lines.append("")
-    verdicts = {c: (res["cut_stats"][c]["t_nw"] > 2 if res["cut_stats"].get(c) and res["cut_stats"][c]["n"] >= 2 else None) for c in ("raw", "ex_artifact", "worst_case")}
+    verdicts = {c: (abs(res["cut_stats"][c]["t_nw"]) > 2 if res["cut_stats"].get(c) and res["cut_stats"][c]["n"] >= 2 else None) for c in ("raw", "ex_artifact", "worst_case")}
     if len(set(v for v in verdicts.values() if v is not None)) > 1:
         lines.append(
             f"**The significance verdict (|t-NW| > 2) FLIPS across cuts: {verdicts}.** That flip is itself "

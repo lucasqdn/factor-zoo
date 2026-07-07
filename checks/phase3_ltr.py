@@ -93,12 +93,24 @@ def run() -> dict:
 
     n_artifact = int((cuts["ex_artifact"]["ret"].isna() & ~cuts["raw"]["ret"].isna()).sum())
     ex_art = cut_stats["ex_artifact"]
+    pre_row = spt[spt["period"].str.startswith("pre-")].iloc[0]
+    post_row = spt[spt["period"].str.startswith("post-")].iloc[0]
+    subperiod_cutoff = pre_row["period"].removeprefix("pre-")
     verdict = (
         f"**Does the anomaly show up at all?** "
         f"{'Yes' if ex_art['t_nw'] > 2 else ('No' if ex_art['t_nw'] < -2 else 'Weakly/ambiguously')} "
         f"in our ex-artifact reconstruction: mean {ex_art['mean']:.3f}%/month, NW t-stat {ex_art['t_nw']:.2f} "
         f"over {ex_art['n']} months from {primary_start_month}. "
         f"**Does it survive the robustness cuts?** See the raw/ex-artifact/worst-case row above. "
+        "**Does it survive the pre/post-2004 split?** The subperiod table above is labeled "
+        "\"verdict-relevant\" specifically because this is exactly the modern-sample check the long-"
+        f"term-reversal literature's own publication-decay debate turns on: pre-{subperiod_cutoff} "
+        f"NW t={pre_row['t_nw']:.3f} (clearly significant) versus post-{subperiod_cutoff} "
+        f"NW t={post_row['t_nw']:.3f}, which sits right at the conventional |t|=2 significance boundary -- "
+        "not clean confirmation, not clean failure. This is consistent with (not proof of) the published "
+        "literature's own finding that long-term reversal's modern-sample strength has decayed since the "
+        "original discovery-era papers; a t-stat this close to the boundary should not be read as either a "
+        "replication or a non-replication on its own. "
         "**Named biases most relevant to LTR specifically**: (1) the required-history rule (above) means "
         "our LTR sample is a STRONGER survivor filter than any other factor in this project -- a stock "
         "must survive 4 continuous years with zero data gaps to be eligible at all, meaning the loser leg "

@@ -75,3 +75,39 @@ little" as a sign the work needs to keep going until it finds something. The
 25%/75% coverage split and the 1-of-327 result are both stated verbatim in
 `reports/phase3_max.md`'s divergences and verdict sections, not summarized
 away.
+
+## Correction (2026-07-07, added after adversarial verification)
+
+The framing above -- "found almost nothing, therefore the 326 unflagged rows
+are mostly real" -- was WRONG, and an adversarial verifier caught it. A
+spot-check of the 5 largest `real_or_unverified` rows by magnitude (NCPL
+202011, SRXH 201211, ORLA 201812, TII 202104, JXG 201412) found all 5 to be
+near-certain artifacts on direct inspection of the underlying daily price/
+volume series: NCPL jumps from $0.21 to $476-599.90 on 2020-11-11 with **27
+shares of volume**; SRXH jumps from $4.62 to $4,622.22 on 2012-11-30 with
+**zero volume that day**. Both are stale/zero-volume price-re-mark artifacts,
+a mechanism that has nothing to do with a backward-adjustment factor and is
+therefore structurally INVISIBLE to the adjustment-divergence signature (Close
+and Adj Close move identically in both cases -- there is no divergence for the
+signature to find). The "disclosed residual limitation" section above named
+this exact blind spot in the abstract, correctly, but the "general lesson"
+section then drew the wrong inference from the near-null count anyway: a
+near-null count from a signature with a KNOWN, NAMED blind spot is evidence of
+the blind spot being exercised, not evidence the population behind it is
+clean. "The signature found almost nothing" and "the signature's blind spot
+matches the entire remaining population" are observationally identical from
+inside this one measurement, and the note above picked the more comfortable
+of the two without checking which one was true.
+
+**The corrected lesson**: when a classifier's blind spot is already named and
+understood, a near-null result from applying it does NOT get to be read as
+reassuring without spot-checking specific cases against the blind spot's own
+mechanism. The fix here was cheap -- open five daily price files and look --
+and should have been done before writing "informative, not a failure" instead
+of after a verifier asked for it. `reports/phase3_max.md`'s actual conclusion
+survives this correction intact, but for a different, more defensible reason:
+the worst-case robustness cut (excluding all 435 flagged ticker-months
+regardless of classification) requires no assumption about the unflagged
+rows' cleanliness at all, and that cut alone is what the report's non-
+replication finding now rests on. See `factors/max_effect.py`'s module
+docstring for the corrected, load-bearing version of this reasoning.
