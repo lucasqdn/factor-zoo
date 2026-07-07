@@ -9,5 +9,18 @@ __pycache__/
 # Matplotlib
 .matplotlib/
 
-# NOTE: data/ is intentionally NOT gitignored. The French files are small and
-# committing them preserves the exact bytes we reproduced against.
+# NOTE: data/ is intentionally NOT gitignored in general -- our own computed
+# outputs (data/processed/phase3_*.csv, underlying_extreme_*.csv, etc.) and the
+# data/raw/underlying/ manifests are small, ours, and committed on purpose.
+#
+# The lines below are the exception: redistribution-restricted upstream data
+# that must never be recommitted. Ken French's files are copyright Fama/French
+# (fetch with `uv run python pipeline/fetch_french.py`); the Yahoo-derived bulk
+# panel/fixture cannot be redistributed either (rebuild with
+# `uv run python pipeline/underlying.py` and `pipeline/fetch_fixture_panel.py`,
+# after fetching prices via data/raw/underlying/fetch_prices.py). See the
+# README "Data" section for the full rebuild procedure.
+data/raw/*.csv
+data/raw/*_CSV.zip
+data/processed/underlying_monthly.parquet
+data/processed/fixture_panel.csv
