@@ -390,13 +390,17 @@ if __name__ == "__main__":
     print(reason_summary.value_counts())
 
     print()
-    print("=== Residual ambiguity sweep (REAL rows resembling an undetectable unlogged reverse split) ===")
+    print("=== Residual ambiguity sweep (raw signature re-detection, NOT resolution-aware) ===")
+    print("NOTE: as of 2026-07-07 all 35 rows this raw sweep used to flag have been individually")
+    print("researched and resolved via data/processed/extreme_overrides.csv (N confirmed artifact,")
+    print("M confirmed real with cause, K genuinely unresolved) -- see the 'Residual ambiguity:")
+    print("resolved via external corporate-action evidence' section of reports/gate2_divergence.md")
+    print("for the authoritative N/M/K breakdown. This raw count re-appears here every run because")
+    print("the underlying price SHAPE still matches, even though every row now has a recorded verdict.")
     ambiguous = residual_ambiguity_sweep(classified)
-    print(f"Count: {len(ambiguous)}")
+    print(f"Count (raw, pre-resolution-aware): {len(ambiguous)}")
     if len(ambiguous):
         cols = ["ticker", "yyyymm", "jump_ratio", "pre_jump_price", "post_jump_decay", "adjustment_divergence"]
         print(ambiguous[cols].head(10).to_string(index=False))
         if len(ambiguous) > 10:
             print(f"  (10 of {len(ambiguous)} shown)")
-        if len(ambiguous) > 10:
-            print(f"MATERIAL COUNT (>10): flag to coordinator before proceeding further.")

@@ -31,6 +31,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pipeline.french import load_section
+from pipeline.classify_extremes import MANUAL_OVERRIDES_PATH
 from factors.momentum import load_french_firm_counts, reconstruct_momentum
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -335,12 +336,28 @@ def _artifact_mask(panel: pd.DataFrame, classified_path: Path = CLASSIFIED_PATH)
     return pd.Series(panel_index.isin(artifact_index), index=panel.index)
 
 
+def _unresolved_keys(overrides_path: Path) -> pd.MultiIndex:
+    """(ticker, yyyymm) pairs tagged UNRESOLVED in the overrides file's rationale
+    (verdict stays "real" for these -- see pipeline/classify_extremes.py's
+    apply_overrides -- so they don't show up via _artifact_mask; this reads the
+    rationale prefix directly to find them for the bracketing cut)."""
+    if not overrides_path.exists():
+        return pd.MultiIndex.from_arrays([[], []], names=["ticker", "yyyymm"])
+    overrides = pd.read_csv(overrides_path)
+    unresolved = overrides[overrides["rationale"].str.startswith("UNRESOLVED", na=False)]
+    return pd.MultiIndex.from_frame(unresolved[["ticker", "yyyymm"]])
+
+
 def build_exclusion_cuts(panel: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    """The three panel variants compared as an explicit sensitivity check (Finding 1's
+    """The panel variants compared as an explicit sensitivity check (Finding 1's
     required fix): "raw" (no exclusion at all), "ex_artifact" (exclude ONLY the
-    signature-classified-artifact ticker-months -- the new primary cut), and
-    "ex_300" (the superseded blanket |ret|>300% exclusion, kept for reference so the
-    old, wrong approach's numbers stay visible rather than disappearing)."""
+    signature-classified-artifact ticker-months -- the primary cut), "ex_300" (the
+    superseded blanket |ret|>300% exclusion, kept for reference so the old, wrong
+    approach's numbers stay visible rather than disappearing), and
+    "ex_artifact_plus_unresolved" (a bracketing cut: ex_artifact PLUS the small
+    number of rows that stayed genuinely unresolved after external corporate-action
+    research -- shows how much the headline numbers WOULD move if every unresolved
+    row turned out to be an artifact too, the worst case for the primary cut)."""
     panel_ex_artifact = panel.copy()
     mask_artifact = _artifact_mask(panel)
     panel_ex_artifact.loc[mask_artifact.to_numpy(), "ret"] = float("nan")
@@ -348,7 +365,19 @@ def build_exclusion_cuts(panel: pd.DataFrame) -> dict[str, pd.DataFrame]:
     panel_ex_300 = panel.copy()
     panel_ex_300.loc[panel_ex_300["extreme_ret"], "ret"] = float("nan")
 
-    return {"raw": panel, "ex_artifact": panel_ex_artifact, "ex_300": panel_ex_300}
+    unresolved_keys = _unresolved_keys(MANUAL_OVERRIDES_PATH)
+    panel_ex_artifact_plus_unresolved = panel_ex_artifact.copy()
+    if len(unresolved_keys):
+        panel_index = pd.MultiIndex.from_arrays([panel["ticker"], panel["yyyymm"]])
+        mask_unresolved = panel_index.isin(unresolved_keys)
+        panel_ex_artifact_plus_unresolved.loc[mask_unresolved, "ret"] = float("nan")
+
+    return {
+        "raw": panel,
+        "ex_artifact": panel_ex_artifact,
+        "ex_300": panel_ex_300,
+        "ex_artifact_plus_unresolved": panel_ex_artifact_plus_unresolved,
+    }
 
 
 def residual_attribution(combined: pd.DataFrame) -> dict:
@@ -522,8 +551,8 @@ def run_full_decomposition() -> dict:
     extreme_returns = pd.read_csv(extreme_path) if extreme_path.exists() else pd.DataFrame()
     classified = pd.read_csv(CLASSIFIED_PATH) if CLASSIFIED_PATH.exists() else pd.DataFrame()
 
-    # --- Finding 1's required fix: three-cut sensitivity, not a magnitude threshold.
-    print("Building the three exclusion cuts: raw / ex_artifact / ex_300 (reference)...")
+    # --- Finding 1's required fix: sensitivity cuts, not a magnitude threshold.
+    print("Building exclusion cuts: raw / ex_artifact / ex_300 (reference) / ex_artifact_plus_unresolved (bracket)...")
     cuts = build_exclusion_cuts(panel)
     cut_results = {}
     cut_legs = {}
@@ -554,8 +583,44 @@ def run_full_decomposition() -> dict:
 
     ambiguous = residual_ambiguity_sweep(classified) if len(classified) else pd.DataFrame()
 
+    # --- N/M/K resolution detail: the 35 rows flagged ambiguous in the prior phase
+    # were each individually researched (WebSearch for a corporate action, checked
+    # against the ticker-reuse trap). Only rows tagged "35-row residual sweep
+    # resolution" in the overrides rationale are counted here -- this deliberately
+    # excludes WBX/NVR, which were resolved in an earlier remediation round, not
+    # part of this 35-row sweep.
+    n_m_k = None
+    resolution_detail = pd.DataFrame()
+    unresolved_rows: list[tuple[str, int]] = []
+    if MANUAL_OVERRIDES_PATH.exists():
+        overrides_df = pd.read_csv(MANUAL_OVERRIDES_PATH)
+        sweep_rows = overrides_df[overrides_df["rationale"].str.contains("residual sweep resolution", na=False)].copy()
+        if len(sweep_rows):
+            def _group(rationale: str) -> str:
+                if rationale.startswith("CONFIRMED REVERSE-SPLIT"):
+                    return "artifact"
+                if rationale.startswith("UNRESOLVED"):
+                    return "unresolved"
+                return "real"
+
+            sweep_rows["resolution"] = sweep_rows["rationale"].apply(_group)
+            sweep_rows["evidence"] = sweep_rows["rationale"].str.split(": ", n=1).str[1]
+            n = int((sweep_rows["resolution"] == "artifact").sum())
+            m = int((sweep_rows["resolution"] == "real").sum())
+            k = int((sweep_rows["resolution"] == "unresolved").sum())
+            n_m_k = (n, m, k)
+            resolution_detail = sweep_rows[["ticker", "yyyymm", "resolution", "evidence"]]
+            unresolved_rows = list(
+                sweep_rows.loc[sweep_rows["resolution"] == "unresolved", ["ticker", "yyyymm"]].itertuples(
+                    index=False, name=None
+                )
+            )
+
     return {
         "ambiguous_residual": ambiguous,
+        "n_m_k": n_m_k,
+        "resolution_detail": resolution_detail,
+        "unresolved_rows": unresolved_rows,
         "vw_mom": vw_mom,
         "ew_mom": ew_mom,
         "french_firm_counts": french_firm_counts,
@@ -722,7 +787,7 @@ def render_full_report(res: dict) -> str:
         lines.append(f"| {row['decade']} | {int(row['n_months'])} | {mo23} | {mowml} | {mfr} | {ratio_str} |")
     lines.append("")
 
-    lines.append("## Sensitivity: three exclusion cuts on the 442 extreme (|ret| > 300%) ticker-months")
+    lines.append("## Sensitivity: exclusion cuts on the 442 extreme (|ret| > 300%) ticker-months")
     lines.append("")
     lines.append(
         "**Revision note: the original version of this report excluded all 442 extreme-return "
@@ -765,13 +830,16 @@ def render_full_report(res: dict) -> str:
     cut_results = res.get("cut_results", {})
     lines.append("| cut | n excluded | corr | mean spread (ours - French) | tracking error | max abs diff |")
     lines.append("|---|---|---|---|---|---|")
+    n_artifact_total = int((classified["verdict"] == "artifact").sum()) if len(classified) else 0
+    n_unresolved = len(res.get("unresolved_rows", []))
     cut_labels = {
         "raw": ("raw (no exclusion)", 0),
-        "ex_artifact": (
-            "**ex-artifact (new primary cut)**",
-            int((classified["verdict"] == "artifact").sum()) if len(classified) else 0,
-        ),
+        "ex_artifact": ("**ex-artifact (primary cut)**", n_artifact_total),
         "ex_300": ("ex-300% (superseded, kept for reference)", len(res.get("extreme_returns", []))),
+        "ex_artifact_plus_unresolved": (
+            "ex-artifact + unresolved excluded (bracket, worst case)",
+            n_artifact_total + n_unresolved,
+        ),
     }
     for cut_name, (label, n_excluded) in cut_labels.items():
         r = cut_results.get(cut_name)
@@ -783,9 +851,21 @@ def render_full_report(res: dict) -> str:
             f"{r['tracking_error_std']:.4f} | {r['max_abs_diff']:.4f} |"
         )
     lines.append("")
+    bracket = cut_results.get("ex_artifact_plus_unresolved")
+    primary = cut_results.get("ex_artifact")
+    if bracket and primary and bracket["n_overlap"] > 0 and primary["n_overlap"] > 0:
+        d_corr = bracket["correlation"] - primary["correlation"]
+        d_spread = bracket["mean_diff"] - primary["mean_diff"]
+        lines.append(
+            f"**Bracket check**: excluding the {n_unresolved} genuinely-unresolved rows on top of the "
+            f"{n_artifact_total} confirmed artifacts moves correlation by {d_corr:+.4f} and mean spread by "
+            f"{d_spread:+.4f} relative to the primary cut -- "
+            + ("small; the headline result is NOT materially sensitive to however the unresolved rows would break." if abs(d_corr) < 0.02 and abs(d_spread) < 0.05 else "**this is a material move -- treat the primary cut's precision with that in mind.**")
+        )
+        lines.append("")
     lines.append(
         "**Rewritten conclusion**: the correlation recovery is driven by a SMALL, PROVABLE subset of "
-        "artifacts (the ex-artifact cut excludes only ~21% of the 442 flagged rows, not all of them, "
+        "artifacts (the ex-artifact cut excludes well under half of the 442 flagged rows, not all of them, "
         "and still recovers most of the ex-300% cut's correlation gain). The remaining extreme returns "
         "kept in the ex-artifact cut are REAL small-cap economics -- amplified by our THIN CELLS (one "
         "genuine +400% month moves our sparse SmallLo cell, which might hold a few dozen names some "
@@ -794,45 +874,48 @@ def render_full_report(res: dict) -> str:
     )
     lines.append("")
 
-    lines.append("## Residual ambiguity sweep: REAL rows that LOOK like unlogged reverse splits")
+    lines.append("## Residual ambiguity: resolved via external corporate-action evidence")
     lines.append("")
     lines.append(
-        "Among rows still classified REAL after all three automatic signatures AND the manual overrides, "
-        "this counts rows matching the exact shape of an unlogged reverse split that NO price-only "
-        "signature can distinguish from a real move without external shares-outstanding data: a single-day "
-        "Adj Close jump > 5x, where raw Close moves by essentially the SAME ratio (so the adjustment-factor "
-        "cross-check can't flag it -- Close and Adj Close agree, so if this is an artifact it isn't a "
-        "bad-adjustment-factor one), the price HOLDS its new level afterward (no decay, ruling out a "
-        "pump-and-dump-style read), and the pre-jump price is already above the $0.25 penny gate (so the "
-        "single-day-jump signature's penny branch can't catch it either). These are explicitly NOT "
-        "auto-reclassified -- this is a bounded, reported count of genuine ambiguity from what free price "
-        "data alone can resolve, not a silent decision either way."
+        "The 35 rows that remained ambiguous after all three automatic signatures (a price shape no "
+        "price-only test can resolve without external data) were each individually researched: WebSearch "
+        "for a reverse split around the jump date, cross-checked against the ticker-reuse trap (the "
+        "company holding a ticker TODAY is not always who held it on the historical date -- confirmed "
+        "cases below). Every row required a citation; none were guessed."
     )
     lines.append("")
-    ambiguous = res.get("ambiguous_residual", pd.DataFrame())
-    lines.append(f"**Count: {len(ambiguous)}**" + (" -- MATERIAL (>10); flagged to the coordinator, not resolved unilaterally." if len(ambiguous) > 10 else "."))
-    lines.append("")
-    if len(ambiguous):
-        top = ambiguous.head(15)
-        lines.append("Top rows by jump ratio:")
-        lines.append("")
-        lines.append("| ticker | yyyymm | jump ratio | pre-jump price | prior-month median volume |")
-        lines.append("|---|---|---|---|---|")
-        for _, row in top.iterrows():
-            lines.append(
-                f"| {row['ticker']} | {int(row['yyyymm'])} | {row['jump_ratio']:.2f}x | "
-                f"${row['pre_jump_price']:.3f} | {row['prior_month_median_volume']:.0f} |"
-            )
-        lines.append("")
+    n_m_k = res.get("n_m_k")
+    if n_m_k:
+        n, m, k = n_m_k
         lines.append(
-            "These remain classified REAL and stay IN the ex-artifact cut. Each is EITHER a genuine "
-            "(if extraordinary) price move, OR an unlogged corporate action indistinguishable from one "
-            "using only Yahoo's free price series -- resolving which would require an external, "
-            "per-ticker check (an SEC filing, a press release) the way WBX and NVR were resolved above, "
-            "not a systematic signature. Full list: `data/processed/underlying_extreme_classified.csv`, "
-            "filter `verdict == 'real'` and cross-reference against this sweep's criteria."
+            f"**Result: N={n} confirmed corporate-action artifacts (reclassified), M={m} confirmed real "
+            f"moves with cause recorded, K={k} genuinely unresolved (tagged, left real, included in the "
+            "bracket cut above).**"
         )
         lines.append("")
+
+    resolutions = res.get("resolution_detail", pd.DataFrame())
+    if len(resolutions):
+        for verdict_group, heading in [
+            ("artifact", "### N: confirmed artifacts (now excluded from the primary cut)"),
+            ("real", "### M: confirmed real moves (cause recorded, stay in every cut)"),
+            ("unresolved", "### K: genuinely unresolved (tagged, stay real, included only in the bracket cut)"),
+        ]:
+            group = resolutions[resolutions["resolution"] == verdict_group]
+            if not len(group):
+                continue
+            lines.append(heading)
+            lines.append("")
+            lines.append("| ticker | yyyymm | evidence |")
+            lines.append("|---|---|---|")
+            for _, row in group.iterrows():
+                lines.append(f"| {row['ticker']} | {int(row['yyyymm'])} | {row['evidence']} |")
+            lines.append("")
+    lines.append(
+        "Full citations for every row: `data/processed/extreme_overrides.csv` (rationale column, prefixed "
+        "`CONFIRMED REVERSE-SPLIT/DATA ARTIFACT`, `CONFIRMED REAL`, or `UNRESOLVED`)."
+    )
+    lines.append("")
 
     lines.append("## Direction analysis: which leg drives the divergence (ex-artifact cut, primary)")
     lines.append("")
@@ -1054,7 +1137,7 @@ if __name__ == "__main__":
     print("Chosen start month:", res["start_month"])
     print("Vendor backfill check:", res["vendor_backfill"])
     print()
-    print("=== Three-cut sensitivity (restricted window) ===")
+    print("=== Sensitivity cuts, incl. bracket (restricted window) ===")
     for cut_name, r in res["cut_results"].items():
         if r is None:
             print(f"  {cut_name}: no overlap")
@@ -1089,6 +1172,7 @@ if __name__ == "__main__":
 
     ambiguous = res.get("ambiguous_residual", pd.DataFrame())
     print()
-    print(f"=== Residual ambiguity sweep: {len(ambiguous)} REAL rows resemble undetectable unlogged reverse splits ===")
-    if len(ambiguous) > 10:
-        print("MATERIAL COUNT (>10) -- see report for full list.")
+    print(f"=== Residual ambiguity sweep (raw signature match, pre-resolution): {len(ambiguous)} rows ===")
+    if res.get("n_m_k"):
+        n, m, k = res["n_m_k"]
+        print(f"=== Resolved via external evidence: N={n} artifact, M={m} confirmed real, K={k} unresolved ===")

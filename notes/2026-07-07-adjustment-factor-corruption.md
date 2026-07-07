@@ -50,6 +50,42 @@ least didn't fail this particular check -- see
 residual-ambiguity sweep in `reports/gate2_divergence.md`, for the cases this
 signature still can't resolve).
 
+## Quantified: how often does Yahoo simply not log a real split?
+
+The adjustment-factor cross-check (TDS) is one detection MECHANISM among several
+that ultimately traced back to the same underlying vendor behavior: a real
+corporate action happened, and Yahoo's `Stock Splits` column does not reflect
+it. After resolving the 35 rows that survived all three automatic signatures
+via individually-cited external research (see `reports/gate2_divergence.md`'s
+"Residual ambiguity" section), the project's FULL set of confirmed data-quality
+artifacts across all detection paths is 18 ticker-months (2 from an earlier
+manual-override pass -- WBX, NVR -- plus 16 newly confirmed via this sweep).
+Checking each one directly against its own raw `Stock Splits` value on the jump
+day:
+
+**17 of these 18 show `Stock Splits == 0.0` in Yahoo's raw file -- completely
+unlogged -- despite an externally-confirmed reverse split or corporate action
+on or immediately around that exact date**: ABTS, AUC, DKI, DRIO, GMM, HAO,
+NYC, OMH, OPAD, PSHG, SLXN, SMX, SXTC, UBXG, WBX (15 confirmed reverse
+splits), and ENLT, NVR (2 non-split data-splice/discontinuity cases that
+still show `Stock Splits == 0.0` despite a real corporate-history break). The
+18th row, JL, shows a small nonzero placeholder (`0.1`) that does not
+correspond to any real split ratio (its confirmed split was 1-for-10) --
+functionally the same failure, just not literally zero. TDS (discussed above)
+is the ONE case in the whole set where Yahoo recorded a *technically nonzero*
+`Stock Splits` value (`1.95122`) that is itself wrong rather than simply
+absent -- a distinct, narrower failure mode from the other 17.
+
+For a free data source used, by some estimates, by millions of individual
+investors and no small number of hobbyist and academic quantitative research
+projects (this one included), a **~17-in-442 (~3.8%) rate of completely
+unlogged real corporate actions among only the ticker-months that happened to
+produce an extreme (>300%) monthly return** is a meaningful, quantified
+data-quality fact about the source, not an isolated curiosity. Anyone building
+a return series from Yahoo Finance's free daily-bar data and computing returns
+from `Adj Close` without a cross-check against raw `Close` should expect to
+encounter this failure mode, not treat it as a one-off surprise.
+
 ## The general lesson (and a correction to an earlier note)
 
 `notes/2026-07-07-magnitude-threshold-trap.md` (written before this finding) is
