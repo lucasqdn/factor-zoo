@@ -95,9 +95,14 @@ MOM_BUCKETS = ("Lo", "Med", "Hi")
 
 
 def _validate_panel(panel: pd.DataFrame) -> None:
-    missing = [c for c in REQUIRED_COLUMNS if c not in panel.columns]
+    _validate_panel_generic(panel, "mktcap")
+
+
+def _validate_panel_generic(panel: pd.DataFrame, size_col: str) -> None:
+    required = ("ticker", "yyyymm", "ret", size_col)
+    missing = [c for c in required if c not in panel.columns]
     if missing:
-        raise ValueError(f"panel is missing required column(s) {missing}; contract requires {REQUIRED_COLUMNS}")
+        raise ValueError(f"panel is missing required column(s) {missing}; contract requires {required}")
     if panel["yyyymm"].isna().any():
         raise ValueError("panel has null yyyymm values; period key must be complete")
     dupes = panel.duplicated(subset=["ticker", "yyyymm"]).sum()
@@ -117,23 +122,48 @@ def _period_to_yyyymm(period: pd.Period) -> int:
     return period.year * 100 + period.month
 
 
-def build_umd(panel: pd.DataFrame, *, min_cell_size: int = 1) -> pd.DataFrame:
-    """Construct value-weighted and equal-weighted UMD from an underlying monthly panel.
+def build_umd(
+    panel: pd.DataFrame,
+    *,
+    size_col: str = "mktcap",
+    compute_vw: bool = True,
+    compute_ew: bool = True,
+    min_cell_size: int = 1,
+) -> pd.DataFrame:
+    """Construct UMD from an underlying monthly panel, 2 (size) x 3 (momentum) sort.
+
+    `size_col`: which panel column to use for the SIZE bucket split (and, if
+    `compute_vw`, for the VW weight too). Defaults to "mktcap" (phase 1/2 fixture
+    contract, where the caller has -- or is knowingly faking, see
+    `pipeline/fetch_fixture_panel.py` -- a genuine or proxy market-cap column). For
+    phase 2's real underlying-data build, callers pass `size_col="dollar_volume"`.
+
+    `compute_vw`: whether to compute the value-weighted leg AT ALL. **Set this to
+    False whenever `size_col` is not a genuine market capitalization** (e.g. a
+    dollar-trading-volume proxy) -- weighting portfolio returns by a non-cap
+    quantity and calling the result "value-weighted" would silently misrepresent
+    what was actually computed. `dollar_volume` is a legitimate basis for a SIZE
+    BUCKET SPLIT (bigger-turnover names are plausibly bigger companies) but is not
+    a legitimate portfolio WEIGHT -- there is no free historical shares-outstanding
+    source to build one honestly (see `data/raw/underlying/FORMAT.md`), and this
+    project treats "honest value weights are impossible from this data" as a hard
+    constraint, not a caveat to route around.
 
     Returns a DataFrame indexed by `yyyymm` (int) with columns:
-        umd_vw, umd_ew         the two UMD variants (percent, matching French's units)
+        umd_vw, umd_ew (whichever were requested)   the UMD variant(s), percent
         n_eligible             number of tickers eligible for month t's sort (had a
-                                complete 11-month signal window, mktcap at t-1, and a
-                                holding-month return)
+                                complete 11-month signal window, `size_col` at t-1,
+                                and a holding-month return)
         <bucket>_vw, <bucket>_ew   for each of the 6 cells (SmallLo, SmallMed,
-                                SmallHi, BigLo, BigMed, BigHi), the cell's VW and EW
-                                return for month t (NaN if the cell was empty)
+                                SmallHi, BigLo, BigMed, BigHi), the cell's VW and/or
+                                EW return for month t (NaN if the cell was empty or
+                                that weighting scheme was not requested)
 
     `min_cell_size`: if a cell has fewer than this many constituents in a given
     month, its return is still computed (not suppressed) but is a weak estimate --
     this is surfaced via the cell's return being based on very few names, not hidden.
     """
-    _validate_panel(panel)
+    _validate_panel_generic(panel, size_col)
 
     panel = panel.copy()
     panel["period"] = _to_period_index(panel["yyyymm"])
@@ -141,10 +171,10 @@ def build_umd(panel: pd.DataFrame, *, min_cell_size: int = 1) -> pd.DataFrame:
     full_range = pd.period_range(panel["period"].min(), panel["period"].max(), freq="M")
 
     ret_wide = panel.pivot_table(index="period", columns="ticker", values="ret", aggfunc="first").reindex(full_range)
-    mktcap_wide = panel.pivot_table(index="period", columns="ticker", values="mktcap", aggfunc="first").reindex(full_range)
+    size_wide = panel.pivot_table(index="period", columns="ticker", values=size_col, aggfunc="first").reindex(full_range)
 
-    # SIZE: mktcap at end of t-1. Never contemporaneous.
-    mktcap_lag1 = mktcap_wide.shift(1)
+    # SIZE: size_col at end of t-1. Never contemporaneous.
+    mktcap_lag1 = size_wide.shift(1)
 
     # SIGNAL: compounded return over t-12..t-2 (11 months), requiring ALL eleven
     # months present -- see module docstring for why "all present" rather than a
@@ -170,12 +200,16 @@ def build_umd(panel: pd.DataFrame, *, min_cell_size: int = 1) -> pd.DataFrame:
 
         row = {"yyyymm": yyyymm_t, "n_eligible": int(len(tickers_t))}
         for cell in cell_names:
-            row[f"{cell}_vw"] = np.nan
-            row[f"{cell}_ew"] = np.nan
+            if compute_vw:
+                row[f"{cell}_vw"] = np.nan
+            if compute_ew:
+                row[f"{cell}_ew"] = np.nan
 
         if len(tickers_t) == 0:
-            row["umd_vw"] = np.nan
-            row["umd_ew"] = np.nan
+            if compute_vw:
+                row["umd_vw"] = np.nan
+            if compute_ew:
+                row["umd_ew"] = np.nan
             records.append(row)
             continue
 
@@ -198,10 +232,12 @@ def build_umd(panel: pd.DataFrame, *, min_cell_size: int = 1) -> pd.DataFrame:
                 if len(cell_tickers) == 0:
                     continue
                 cell_ret = r.loc[cell_tickers]
-                cell_mc = mc.loc[cell_tickers]
-                row[f"{cell}_ew"] = float(cell_ret.mean())
-                if cell_mc.sum() > 0:
-                    row[f"{cell}_vw"] = float((cell_mc * cell_ret).sum() / cell_mc.sum())
+                if compute_ew:
+                    row[f"{cell}_ew"] = float(cell_ret.mean())
+                if compute_vw:
+                    cell_mc = mc.loc[cell_tickers]
+                    if cell_mc.sum() > 0:
+                        row[f"{cell}_vw"] = float((cell_mc * cell_ret).sum() / cell_mc.sum())
 
         def _umd(suffix: str) -> float:
             small_hi = row.get(f"SmallHi_{suffix}")
@@ -213,12 +249,85 @@ def build_umd(panel: pd.DataFrame, *, min_cell_size: int = 1) -> pd.DataFrame:
                 return np.nan
             return 0.5 * (small_hi + big_hi) - 0.5 * (small_lo + big_lo)
 
-        row["umd_vw"] = _umd("vw")
-        row["umd_ew"] = _umd("ew")
+        if compute_vw:
+            row["umd_vw"] = _umd("vw")
+        if compute_ew:
+            row["umd_ew"] = _umd("ew")
         records.append(row)
 
     result = pd.DataFrame(records).set_index("yyyymm").sort_index()
     return result
+
+
+def build_wml(panel: pd.DataFrame) -> pd.DataFrame:
+    """Construct WML (Winners Minus Losers) with NO size dimension: EW momentum
+    terciles only. WML_t = EW(top 30% by prior-return signal) - EW(bottom 30%).
+
+    Uses the exact same lag convention and signal as `build_umd` (compounded return
+    over t-12..t-2, all 11 months required present), but eligibility here does NOT
+    require any size-proxy column -- a ticker only needs a holding-month return and
+    a complete signal window. This is deliberately simpler than the 2x3 sort: it
+    isolates the momentum dimension from the survivorship/universe-composition
+    effects that a size split would additionally introduce (a stock needing a
+    dollar-volume figure at t-1 is a slightly different eligibility filter than one
+    needing only a return history).
+
+    Returns a DataFrame indexed by `yyyymm` (int) with columns: wml, n_eligible,
+    lo_ret, hi_ret (the EW tercile returns themselves, for inspection).
+    """
+    required = ("ticker", "yyyymm", "ret")
+    missing = [c for c in required if c not in panel.columns]
+    if missing:
+        raise ValueError(f"panel is missing required column(s) {missing}; contract requires {required}")
+    if panel["yyyymm"].isna().any():
+        raise ValueError("panel has null yyyymm values; period key must be complete")
+
+    panel = panel.copy()
+    panel["period"] = _to_period_index(panel["yyyymm"])
+    full_range = pd.period_range(panel["period"].min(), panel["period"].max(), freq="M")
+
+    ret_wide = panel.pivot_table(index="period", columns="ticker", values="ret", aggfunc="first").reindex(full_range)
+
+    signal_mask = pd.DataFrame(True, index=ret_wide.index, columns=ret_wide.columns)
+    cum_factor = pd.DataFrame(1.0, index=ret_wide.index, columns=ret_wide.columns)
+    for k in PRIOR_RETURN_LAGS:
+        shifted = ret_wide.shift(k)
+        signal_mask &= shifted.notna()
+        cum_factor *= 1.0 + shifted.fillna(0.0) / 100.0
+    signal_pct = ((cum_factor - 1.0) * 100.0).where(signal_mask)
+
+    eligible = ret_wide.notna() & signal_pct.notna()
+
+    records = []
+    for t in full_range:
+        elig_mask_t = eligible.loc[t]
+        tickers_t = elig_mask_t[elig_mask_t].index
+        yyyymm_t = _period_to_yyyymm(t)
+
+        if len(tickers_t) == 0:
+            records.append({"yyyymm": yyyymm_t, "n_eligible": 0, "wml": np.nan, "lo_ret": np.nan, "hi_ret": np.nan})
+            continue
+
+        r = ret_wide.loc[t, tickers_t]
+        sig = signal_pct.loc[t, tickers_t]
+        q30, q70 = sig.quantile(0.30), sig.quantile(0.70)
+
+        lo_tickers = tickers_t[sig <= q30]
+        hi_tickers = tickers_t[sig > q70]
+
+        lo_ret = float(r.loc[lo_tickers].mean()) if len(lo_tickers) else np.nan
+        hi_ret = float(r.loc[hi_tickers].mean()) if len(hi_tickers) else np.nan
+        wml = hi_ret - lo_ret if not (np.isnan(lo_ret) or np.isnan(hi_ret)) else np.nan
+
+        records.append({
+            "yyyymm": yyyymm_t,
+            "n_eligible": int(len(tickers_t)),
+            "wml": wml,
+            "lo_ret": lo_ret,
+            "hi_ret": hi_ret,
+        })
+
+    return pd.DataFrame(records).set_index("yyyymm").sort_index()
 
 
 if __name__ == "__main__":
