@@ -1,0 +1,15 @@
+company,ticker_tried,source,result,rows,first_date,last_date,notes
+Lehman Brothers,LEH,Yahoo Finance (yfinance),ABSENT,0,,,"period=max and bounded window 2005-01-01..2008-12-31 both return 0 rows; API message ""possibly delisted; no price data found"""
+Lehman Brothers,LEHMQ,Yahoo Finance (yfinance),ABSENT,0,,,"same as above; post-bankruptcy OTC ticker also absent"
+Enron,ENE,Yahoo Finance (yfinance),ABSENT,0,,,"bounded window 1998-01-01..2001-12-31 returns 0 rows; API error ""Data doesn't exist for startDate=...endDate=..."""
+Enron,ENRNQ,Yahoo Finance (yfinance),ABSENT,0,,,post-bankruptcy OTC ticker absent
+Enron,ENRN,Yahoo Finance (yfinance),ABSENT,0,,,"HTTP 404 Not Found: quote not found for symbol ENRN"
+Worldcom,WCOM,Yahoo Finance (yfinance),ABSENT,0,,,bounded window 1998-01-01..2002-12-31 returns 0 rows
+Worldcom,WCOEQ,Yahoo Finance (yfinance),ABSENT,0,,,post-bankruptcy OTC ticker absent
+Bear Stearns,BSC,Yahoo Finance (yfinance),ABSENT,0,,,bounded window 2000-01-01..2008-06-01 returns 0 rows
+Washington Mutual,WM,Yahoo Finance (yfinance),TICKER_COLLISION_NOT_WAMU,9579,1988-06-22,2026-07-06,"ticker WM currently and continuously (per Yahoo) resolves to Waste Management Inc (info.longName=""Waste Management, Inc.""), NOT Washington Mutual. This is a false positive if joined naively by symbol; treat as absent for WaMu."
+Washington Mutual,WAMUQ,Yahoo Finance (yfinance),ABSENT,0,,,"bounded window 2008-09-01..2009-12-31 (post-receivership OTC ticker) returns 0 rows -- this is the unambiguous confirmation of absence"
+Circuit City,CC,Yahoo Finance (yfinance),TICKER_COLLISION_NOT_CIRCUIT_CITY,2776,2015-06-19,2026-07-06,"ticker CC currently resolves to The Chemours Company (DuPont spinoff, listed 2015), NOT Circuit City (which was delisted/liquidated in 2009, before this ticker's start date). Ticker reuse, not survivorship."
+Circuit City,CCTYQ,Yahoo Finance (yfinance),ABSENT,0,,,"bounded window 2009-01-01..2010-01-01 (post-bankruptcy OTC ticker) returns 0 rows -- unambiguous confirmation of absence"
+Sears Holdings,SHLD,Yahoo Finance (yfinance),TICKER_COLLISION_NOT_SEARS,703,2023-09-14,2026-07-06,"ticker SHLD currently resolves to Global X Defense Tech ETF (info.longName), NOT Sears Holdings (delisted/bankrupt 2018, before this ticker's 2023 start). Ticker reuse, not survivorship. Also note: this reused ticker is itself an ETF, further underscoring it is unrelated to the retailer."
+Sears Holdings,SHLDQ,Yahoo Finance (yfinance),ABSENT,0,,,"bounded window 2018-01-01..2019-01-01 (post-bankruptcy OTC ticker) returns 0 rows -- unambiguous confirmation of absence"

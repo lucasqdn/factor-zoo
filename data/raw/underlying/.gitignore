@@ -1,0 +1,11 @@
+# Bulk per-ticker price data is too large to sensibly commit (measured ~1.6GB+
+# for ~4000-5000 tickers of daily history). Reproduce it with fetch_prices.py
+# (see FORMAT.md "Reproducing this data"). Keep the manifest/log/provenance
+# files tracked -- they are small and are what the pipeline builder and future
+# agents need to understand what was fetched, even without the raw CSVs present.
+prices/US/*.csv
+
+# scratch/intermediate files from acquisition, safe to ignore
+listing.html
+*.pyc
+__pycache__/
