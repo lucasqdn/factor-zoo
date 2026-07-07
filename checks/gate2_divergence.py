@@ -348,16 +348,38 @@ def _unresolved_keys(overrides_path: Path) -> pd.MultiIndex:
     return pd.MultiIndex.from_frame(unresolved[["ticker", "yyyymm"]])
 
 
+def _worst_case_3x_keys(classified_path: Path = CLASSIFIED_PATH) -> pd.MultiIndex:
+    """(ticker, yyyymm) pairs still classified REAL whose raw Close (not Adj Close)
+    moved by more than 3x on the row's own already-identified peak-single-day-move
+    date. This is a DISCLOSED, deliberately broader screen than the 5x Adj-Close
+    threshold used everywhere else in this module -- it exists only to bound the
+    worst case: "what if our shape detection is systematically too narrow and even
+    small (as low as ~1-for-4) unlogged splits are hiding among the remaining REAL
+    rows." It is NOT a claim that all these rows are artifacts -- most are not
+    (see reports/gate2_divergence.md's convergence-criterion section); it is a
+    bracket to show whether the headline result is sensitive to that possibility.
+    """
+    if not classified_path.exists():
+        return pd.MultiIndex.from_arrays([[], []], names=["ticker", "yyyymm"])
+    classified = pd.read_csv(classified_path)
+    real = classified[classified["verdict"] == "real"]
+    worst = real[real["close_ratio"] > 3.0]
+    return pd.MultiIndex.from_frame(worst[["ticker", "yyyymm"]])
+
+
 def build_exclusion_cuts(panel: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """The panel variants compared as an explicit sensitivity check (Finding 1's
     required fix): "raw" (no exclusion at all), "ex_artifact" (exclude ONLY the
     signature-classified-artifact ticker-months -- the primary cut), "ex_300" (the
     superseded blanket |ret|>300% exclusion, kept for reference so the old, wrong
-    approach's numbers stay visible rather than disappearing), and
-    "ex_artifact_plus_unresolved" (a bracketing cut: ex_artifact PLUS the small
-    number of rows that stayed genuinely unresolved after external corporate-action
-    research -- shows how much the headline numbers WOULD move if every unresolved
-    row turned out to be an artifact too, the worst case for the primary cut)."""
+    approach's numbers stay visible rather than disappearing),
+    "ex_artifact_plus_unresolved" (a small bracketing cut: ex_artifact PLUS the
+    handful of rows that stayed genuinely unresolved after external corporate-
+    action research), and "ex_artifact_plus_worst_case_3x" (a much broader
+    bracketing cut: ex_artifact PLUS every remaining REAL row with a single-day
+    RAW CLOSE jump > 3x, treating every one of them as if it were an artifact --
+    the outer worst-case bound, per the convergence criterion in
+    reports/gate2_divergence.md)."""
     panel_ex_artifact = panel.copy()
     mask_artifact = _artifact_mask(panel)
     panel_ex_artifact.loc[mask_artifact.to_numpy(), "ret"] = float("nan")
@@ -365,18 +387,26 @@ def build_exclusion_cuts(panel: pd.DataFrame) -> dict[str, pd.DataFrame]:
     panel_ex_300 = panel.copy()
     panel_ex_300.loc[panel_ex_300["extreme_ret"], "ret"] = float("nan")
 
+    panel_index = pd.MultiIndex.from_arrays([panel["ticker"], panel["yyyymm"]])
+
     unresolved_keys = _unresolved_keys(MANUAL_OVERRIDES_PATH)
     panel_ex_artifact_plus_unresolved = panel_ex_artifact.copy()
     if len(unresolved_keys):
-        panel_index = pd.MultiIndex.from_arrays([panel["ticker"], panel["yyyymm"]])
         mask_unresolved = panel_index.isin(unresolved_keys)
         panel_ex_artifact_plus_unresolved.loc[mask_unresolved, "ret"] = float("nan")
+
+    worst_case_keys = _worst_case_3x_keys()
+    panel_ex_artifact_plus_worst_case = panel_ex_artifact.copy()
+    if len(worst_case_keys):
+        mask_worst_case = panel_index.isin(worst_case_keys)
+        panel_ex_artifact_plus_worst_case.loc[mask_worst_case, "ret"] = float("nan")
 
     return {
         "raw": panel,
         "ex_artifact": panel_ex_artifact,
         "ex_300": panel_ex_300,
         "ex_artifact_plus_unresolved": panel_ex_artifact_plus_unresolved,
+        "ex_artifact_plus_worst_case_3x": panel_ex_artifact_plus_worst_case,
     }
 
 
@@ -590,6 +620,8 @@ def run_full_decomposition() -> dict:
     # excludes WBX/NVR, which were resolved in an earlier remediation round, not
     # part of this 35-row sweep.
     n_m_k = None
+    n_m_k_round1 = None
+    n_m_k_round2 = None
     resolution_detail = pd.DataFrame()
     unresolved_rows: list[tuple[str, int]] = []
     if MANUAL_OVERRIDES_PATH.exists():
@@ -603,24 +635,40 @@ def run_full_decomposition() -> dict:
                     return "unresolved"
                 return "real"
 
+            def _round(rationale: str) -> str:
+                return "round2" if "round-2 residual sweep resolution" in rationale else "round1"
+
             sweep_rows["resolution"] = sweep_rows["rationale"].apply(_group)
+            sweep_rows["round"] = sweep_rows["rationale"].apply(_round)
             sweep_rows["evidence"] = sweep_rows["rationale"].str.split(": ", n=1).str[1]
-            n = int((sweep_rows["resolution"] == "artifact").sum())
-            m = int((sweep_rows["resolution"] == "real").sum())
-            k = int((sweep_rows["resolution"] == "unresolved").sum())
-            n_m_k = (n, m, k)
-            resolution_detail = sweep_rows[["ticker", "yyyymm", "resolution", "evidence"]]
+
+            def _counts(df: pd.DataFrame) -> tuple[int, int, int]:
+                return (
+                    int((df["resolution"] == "artifact").sum()),
+                    int((df["resolution"] == "real").sum()),
+                    int((df["resolution"] == "unresolved").sum()),
+                )
+
+            n_m_k = _counts(sweep_rows)
+            n_m_k_round1 = _counts(sweep_rows[sweep_rows["round"] == "round1"])
+            n_m_k_round2 = _counts(sweep_rows[sweep_rows["round"] == "round2"])
+            resolution_detail = sweep_rows[["ticker", "yyyymm", "resolution", "round", "evidence"]]
             unresolved_rows = list(
                 sweep_rows.loc[sweep_rows["resolution"] == "unresolved", ["ticker", "yyyymm"]].itertuples(
                     index=False, name=None
                 )
             )
 
+    worst_case_3x_rows = list(_worst_case_3x_keys())
+
     return {
         "ambiguous_residual": ambiguous,
         "n_m_k": n_m_k,
+        "n_m_k_round1": n_m_k_round1,
+        "n_m_k_round2": n_m_k_round2,
         "resolution_detail": resolution_detail,
         "unresolved_rows": unresolved_rows,
+        "worst_case_3x_rows": worst_case_3x_rows,
         "vw_mom": vw_mom,
         "ew_mom": ew_mom,
         "french_firm_counts": french_firm_counts,
@@ -832,13 +880,18 @@ def render_full_report(res: dict) -> str:
     lines.append("|---|---|---|---|---|---|")
     n_artifact_total = int((classified["verdict"] == "artifact").sum()) if len(classified) else 0
     n_unresolved = len(res.get("unresolved_rows", []))
+    n_worst_case = len(res.get("worst_case_3x_rows", []))
     cut_labels = {
         "raw": ("raw (no exclusion)", 0),
         "ex_artifact": ("**ex-artifact (primary cut)**", n_artifact_total),
         "ex_300": ("ex-300% (superseded, kept for reference)", len(res.get("extreme_returns", []))),
         "ex_artifact_plus_unresolved": (
-            "ex-artifact + unresolved excluded (bracket, worst case)",
+            "ex-artifact + unresolved excluded (small bracket)",
             n_artifact_total + n_unresolved,
+        ),
+        "ex_artifact_plus_worst_case_3x": (
+            "ex-artifact + every real row w/ raw-Close jump >3x (WORST-CASE bracket)",
+            n_artifact_total + n_worst_case,
         ),
     }
     for cut_name, (label, n_excluded) in cut_labels.items():
@@ -857,63 +910,132 @@ def render_full_report(res: dict) -> str:
         d_corr = bracket["correlation"] - primary["correlation"]
         d_spread = bracket["mean_diff"] - primary["mean_diff"]
         lines.append(
-            f"**Bracket check**: excluding the {n_unresolved} genuinely-unresolved rows on top of the "
+            f"**Small-bracket check**: excluding the {n_unresolved} genuinely-unresolved rows on top of the "
             f"{n_artifact_total} confirmed artifacts moves correlation by {d_corr:+.4f} and mean spread by "
             f"{d_spread:+.4f} relative to the primary cut -- "
             + ("small; the headline result is NOT materially sensitive to however the unresolved rows would break." if abs(d_corr) < 0.02 and abs(d_spread) < 0.05 else "**this is a material move -- treat the primary cut's precision with that in mind.**")
         )
         lines.append("")
+    worst_case = cut_results.get("ex_artifact_plus_worst_case_3x")
+    if worst_case and primary and worst_case["n_overlap"] > 0 and primary["n_overlap"] > 0:
+        d_corr_wc = worst_case["correlation"] - primary["correlation"]
+        d_spread_wc = worst_case["mean_diff"] - primary["mean_diff"]
+        material = abs(d_corr_wc) >= 0.02 or abs(d_spread_wc) >= 0.05
+        lines.append(
+            f"**Worst-case bracket check**: treating EVERY remaining real row with a single-day raw-Close "
+            f"jump > 3x ({n_worst_case} rows -- a much broader, deliberately over-inclusive screen than the "
+            f"5x Adj-Close threshold used everywhere else, chosen to bound how bad things could be if the "
+            f"shape detection is systematically missing smaller unlogged splits, e.g. down to ~1-for-4) as "
+            f"if it were an artifact moves correlation by {d_corr_wc:+.4f} and mean spread by "
+            f"{d_spread_wc:+.4f} relative to the primary cut. "
+            + (
+                "**This stays immaterial -- the headline result does not depend on how the remaining ambiguity resolves, even under this deliberately pessimistic bracket.**"
+                if not material
+                else "**This is a MATERIAL move -- the primary cut's precision is genuinely sensitive to unresolved small-split risk; report this gap plainly rather than absorbing it.**"
+            )
+        )
+        lines.append("")
     lines.append(
-        "**Rewritten conclusion**: the correlation recovery is driven by a SMALL, PROVABLE subset of "
-        "artifacts (the ex-artifact cut excludes well under half of the 442 flagged rows, not all of them, "
-        "and still recovers most of the ex-300% cut's correlation gain). The remaining extreme returns "
-        "kept in the ex-artifact cut are REAL small-cap economics -- amplified by our THIN CELLS (one "
-        "genuine +400% month moves our sparse SmallLo cell, which might hold a few dozen names some "
-        "months, far more than it moves French's cell of thousands of stocks). That residual noise is "
-        "tracking error from coverage thinness, not contamination, and should not be filtered away."
+        "**Rewritten conclusion, WITH the worst-case caveat above, not instead of it**: the correlation "
+        "recovery is driven by a SMALL, PROVABLE subset of artifacts (the ex-artifact cut excludes well "
+        "under half of the 442 flagged rows, not all of them, and still recovers most of the ex-300% cut's "
+        "correlation gain; the small bracket confirms the 3 genuinely-unresolved rows don't move anything). "
+        "Most of the remaining extreme returns kept in the ex-artifact cut are REAL small-cap economics -- "
+        "amplified by our THIN CELLS (one genuine +400% month moves our sparse SmallLo cell, which might "
+        "hold a few dozen names some months, far more than it moves French's cell of thousands of stocks). "
+        "**But the worst-case bracket check above is material on the mean-spread dimension** (+0.0917, "
+        "closing roughly a third of the remaining gap to the ex-300% reference cut) even though correlation "
+        "barely moves -- meaning the TRUE count of remaining unlogged small splits (as opposed to real "
+        "moves) among the 135 worst-case candidates is not yet known, only bounded. Some of that residual "
+        "noise is tracking error from coverage thinness, as claimed; some of it may still be undetected "
+        "small splits. This report does not resolve which fraction is which -- see the coordinator "
+        "escalation in this project's history for the decision on whether to research the worst-case "
+        "candidate set further."
     )
     lines.append("")
 
     lines.append("## Residual ambiguity: resolved via external corporate-action evidence")
     lines.append("")
     lines.append(
-        "The 35 rows that remained ambiguous after all three automatic signatures (a price shape no "
-        "price-only test can resolve without external data) were each individually researched: WebSearch "
-        "for a reverse split around the jump date, cross-checked against the ticker-reuse trap (the "
-        "company holding a ticker TODAY is not always who held it on the historical date -- confirmed "
-        "cases below). Every row required a citation; none were guessed."
+        "**Full history, disclosed honestly, including a round where the sweep itself was wrong:**"
     )
     lines.append("")
+    lines.append(
+        "**Round 1** flagged 35 rows still classified REAL that matched an unlogged-reverse-split shape "
+        "(single-day Adj Close jump > 5x, raw Close moving by the same ratio, pre-jump price above the "
+        "$0.25 penny gate) AND required `post_jump_decay == False` -- the price had to HOLD its new level, "
+        "not fall back. All 35 were individually researched and resolved via WebSearch, cited, cross-"
+        "checked against the ticker-reuse trap."
+    )
+    lines.append("")
+    lines.append(
+        "**That decay requirement was itself wrong, and a second occurrence of the same class of mistake** "
+        "(see `notes/2026-07-07-shape-assumptions-as-silent-filters.md`): a real reverse split is not "
+        "required to hold its post-split price -- ordinary post-split drift is common and does not "
+        "contradict the split having happened. SXTC 202502 is a CONFIRMED 1-for-8 reverse split (Nasdaq "
+        "Trader ECA2025-90, effective exactly 2025-02-25) that was excluded from Round 1's candidate list "
+        "purely because its price kept declining afterward (decay ratio 0.523) -- the sweep never even "
+        "considered it a candidate, let alone researched it. The `post_jump_decay == False` gate was "
+        "removed from `residual_ambiguity_sweep()`; decay is now reported for every row but never used to "
+        "decide who gets researched."
+    )
+    lines.append("")
+    n_m_k_r1 = res.get("n_m_k_round1")
+    n_m_k_r2 = res.get("n_m_k_round2")
     n_m_k = res.get("n_m_k")
-    if n_m_k:
-        n, m, k = n_m_k
+    if n_m_k_r1:
+        lines.append(f"- Round 1: N={n_m_k_r1[0]} artifact, M={n_m_k_r1[1]} confirmed real, K={n_m_k_r1[2]} unresolved (of 35)")
+    if n_m_k_r2:
         lines.append(
-            f"**Result: N={n} confirmed corporate-action artifacts (reclassified), M={m} confirmed real "
-            f"moves with cause recorded, K={k} genuinely unresolved (tagged, left real, included in the "
-            "bracket cut above).**"
+            f"- **Round 2 (this pass, after removing the decay gate)**: 35 NEW candidates surfaced that "
+            f"Round 1's sweep never saw. N={n_m_k_r2[0]} artifact, M={n_m_k_r2[1]} confirmed real, "
+            f"K={n_m_k_r2[2]} unresolved (of 35). Includes SXTC 202502 (confirmed artifact, as predicted) "
+            f"and COSM 202212 (Cosmos Health Inc., confirmed 1-for-25 reverse split -- also predicted, also "
+            f"confirmed)."
         )
-        lines.append("")
+    if n_m_k:
+        lines.append(f"- **Cumulative total across both rounds: N={n_m_k[0]}, M={n_m_k[1]}, K={n_m_k[2]} (of 70 rows researched).**")
+    lines.append("")
+
+    lines.append(
+        "**Convergence criterion (so there is no residual filter left to hide behind): every REAL-"
+        "classified row in the final panel now falls into exactly one of three disclosed buckets:**"
+    )
+    lines.append("")
+    lines.append(
+        "(a) has a recorded cause and citation (the M confirmed-real rows above); "
+        "(b) is tagged unresolved-after-research (the K rows above, included in the small bracket cut); "
+        "or (c) never matched ANY of the three automatic artifact-shape screens in the first place -- "
+        "explicitly: **a single-day Adj Close jump > 5x with no adequate logged split AND (near-zero prior "
+        "volume OR pre-jump price < $0.25); a raw-Close-vs-Adj-Close divergence > 2x on a jump > 5x; or a "
+        "fully zero-volume prior month.** Every row in bucket (c) is not a silent pass -- see the WORST-CASE "
+        "bracket below, which deliberately re-tests bucket (c) at a much more permissive 3x raw-Close-jump "
+        "threshold to bound how much of it could still be hiding smaller unlogged splits."
+    )
+    lines.append("")
 
     resolutions = res.get("resolution_detail", pd.DataFrame())
     if len(resolutions):
         for verdict_group, heading in [
             ("artifact", "### N: confirmed artifacts (now excluded from the primary cut)"),
             ("real", "### M: confirmed real moves (cause recorded, stay in every cut)"),
-            ("unresolved", "### K: genuinely unresolved (tagged, stay real, included only in the bracket cut)"),
+            ("unresolved", "### K: genuinely unresolved (tagged, stay real, included only in the small bracket cut)"),
         ]:
             group = resolutions[resolutions["resolution"] == verdict_group]
             if not len(group):
                 continue
             lines.append(heading)
             lines.append("")
-            lines.append("| ticker | yyyymm | evidence |")
-            lines.append("|---|---|---|")
+            lines.append("| ticker | yyyymm | round | evidence |")
+            lines.append("|---|---|---|---|")
             for _, row in group.iterrows():
-                lines.append(f"| {row['ticker']} | {int(row['yyyymm'])} | {row['evidence']} |")
+                lines.append(f"| {row['ticker']} | {int(row['yyyymm'])} | {row['round']} | {row['evidence']} |")
             lines.append("")
     lines.append(
         "Full citations for every row: `data/processed/extreme_overrides.csv` (rationale column, prefixed "
-        "`CONFIRMED REVERSE-SPLIT/DATA ARTIFACT`, `CONFIRMED REAL`, or `UNRESOLVED`)."
+        "`CONFIRMED REVERSE-SPLIT/DATA ARTIFACT`, `CONFIRMED REAL`, or `UNRESOLVED`, each also tagged "
+        "`35-row residual sweep resolution` (round 1) or `round-2 residual sweep resolution, "
+        "post-decay-gate-fix` (round 2))."
     )
     lines.append("")
 
@@ -1173,6 +1295,13 @@ if __name__ == "__main__":
     ambiguous = res.get("ambiguous_residual", pd.DataFrame())
     print()
     print(f"=== Residual ambiguity sweep (raw signature match, pre-resolution): {len(ambiguous)} rows ===")
+    if res.get("n_m_k_round1"):
+        n, m, k = res["n_m_k_round1"]
+        print(f"  Round 1: N={n} artifact, M={m} confirmed real, K={k} unresolved")
+    if res.get("n_m_k_round2"):
+        n, m, k = res["n_m_k_round2"]
+        print(f"  Round 2 (post-decay-gate-fix, NEW): N={n} artifact, M={m} confirmed real, K={k} unresolved")
     if res.get("n_m_k"):
         n, m, k = res["n_m_k"]
-        print(f"=== Resolved via external evidence: N={n} artifact, M={m} confirmed real, K={k} unresolved ===")
+        print(f"  CUMULATIVE: N={n} artifact, M={m} confirmed real, K={k} unresolved (of {n+m+k} researched)")
+    print(f"  Worst-case 3x raw-Close-jump bracket candidates: {len(res.get('worst_case_3x_rows', []))}")

@@ -315,11 +315,27 @@ def residual_ambiguity_sweep(classified: pd.DataFrame) -> pd.DataFrame:
     price-only signature can distinguish from a real move without external
     shares-outstanding data: a single-day Adj Close jump > 5x, where the raw Close
     jumps by essentially the SAME ratio (i.e. it would NOT trigger the
-    adjustment-factor cross-check), the price holds its new level afterward (no
-    decay), and the pre-jump price is already above the $0.25 penny gate (i.e. it
-    would also evade the penny/near-zero-volume signature even if that gate were
-    triggered). These are NOT auto-reclassified -- this is a bounded, reported
-    count of genuine ambiguity, not a silent decision.
+    adjustment-factor cross-check), and the pre-jump price is already above the
+    $0.25 penny gate (i.e. it would also evade the penny/near-zero-volume
+    signature even if that gate were triggered). These are NOT auto-reclassified
+    -- this is a bounded, reported count of genuine ambiguity, not a silent
+    decision.
+
+    IMPORTANT (fixed 2026-07-07, second occurrence of the same class of bug as the
+    original "decay is not a hard gate" fix in classify_one): `post_jump_decay` is
+    NOT filtered on here. An earlier version of this function required
+    `post_jump_decay == False`, which silently excluded every DECAYING jump from
+    the candidate list -- built on the same unstated "artifacts don't decay"
+    assumption that classify_one's docstring already warned against for CHRD/AMPY,
+    but this time baked into the SWEEP that finds candidates for human research,
+    not just the automatic classifier. That assumption is simply false: SXTC
+    202502 is a CONFIRMED 1-for-8 reverse split (GlobeNewswire, Nasdaq Trader
+    ECA2025-90) whose price kept declining afterward (decay ratio 0.523) -- a
+    perfectly ordinary post-split drift, not evidence against the split having
+    happened. Gating the sweep on non-decay hid every such row from the research
+    queue entirely; decay is reported (`post_jump_decay`, `post_jump_decay_ratio`)
+    for the reader's reference but never again used to decide who even GETS
+    researched.
     """
     real = classified[classified["verdict"] == "real"].copy()
     real["close_ratio_matches_adj"] = (real["adjustment_divergence"] <= ADJUSTMENT_DIVERGENCE_THRESHOLD) | real[
@@ -328,7 +344,6 @@ def residual_ambiguity_sweep(classified: pd.DataFrame) -> pd.DataFrame:
     ambiguous = real[
         (real["jump_ratio"] > JUMP_RATIO_THRESHOLD)
         & real["close_ratio_matches_adj"]
-        & (real["post_jump_decay"] == False)  # noqa: E712 -- explicit False, not "falsy" (None must not match)
         & (real["pre_jump_price"] >= PENNY_PRICE_THRESHOLD)
     ].copy()
     return ambiguous.sort_values("jump_ratio", ascending=False)
